@@ -20237,7 +20237,7 @@ wss.on('connection', ws => {
           e.hp = 0; e.active = false; e.aggroed = false; e.respawnTimer = 0;
           // Broadcast kill to everyone in zone — include killer so only they get loot
           broadcastToZone(g.id, player.zone, {
-            type:'sv_enemy_killed',
+            type:'sv_enemy_killed', dmg:rawDmg, crit:data.crit === true, hitType:typeof data.hitType === 'string' ? data.hitType.slice(0,16) : 'physical',
             id:e.id, etype:e.type, zone:player.zone,
             reward:e.reward, expR:e.expR,
             ex:+e.x.toFixed(2), ez:+e.z.toFixed(2),
@@ -20249,7 +20249,7 @@ wss.on('connection', ws => {
         } else {
           // Broadcast HP update to everyone in zone
           broadcastToZone(g.id, player.zone, {
-            type:'sv_enemy_hit',
+            type:'sv_enemy_hit', crit:data.crit === true, hitType:typeof data.hitType === 'string' ? data.hitType.slice(0,16) : 'physical',
             id:e.id, hp:e.hp, maxHp:e.maxHp,
             dmg:rawDmg, ex:+e.x.toFixed(2), ez:+e.z.toFixed(2),
             by:player.name, z:player.zone   // mpfix S12 — who hit it, and where (new fields: an old game reads neither)
@@ -20380,7 +20380,7 @@ wss.on('connection', ws => {
           hp: b.hp,
           maxHp: b.maxHp,
           phase: b.phase,
-          dmg: bdmg,
+          dmg: bdmg, crit:data.crit === true, hitType:typeof data.hitType === 'string' ? data.hitType.slice(0,16) : 'physical',
           hitter: player.name,
           ...(_mpBossHelp ? { contributors: _mpBossHelp } : {}),   // mpfix E2 — on the killing hit only (new field)
         });
