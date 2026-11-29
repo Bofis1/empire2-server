@@ -12152,6 +12152,75 @@ function _kxTickEnt(game, zoneName, h, tps){
   return false;
 }
 
+// a898 BOSSKIT:BEGIN
+// a898 — THE HELIX COMPARATOR, Bofis' pass (shared by the game and the server; no THREE here).
+//   40M HP, and on top of dyrm's four forms a second layer of DNA and matrix attacks, a different set in each form.
+//   Every attack is written into the boss state (s.hk) with its spot and its moment, so the server's state broadcast
+//   carries it to every player and the game draws the warning and the blast from it. Times are kept relative to s.since.
+const ComparatorKit = (() => {
+  const C = Comparator, HP = 40000000;
+  C.hp = HP;
+  const X0 = 79, X1 = 162.5, Z0 = 17.5, Z1 = 41;   // inside the arena walls
+  const AB = {
+    nucleotide:  { k:'spot', r:2.3, wind:1.4, dmg:520 },   // falling A/T/G/C bases
+    helix_lance: { k:'line', w:1.0, wind:1.2, dmg:640 },   // double-helix lances from the boss
+    telomere:    { k:'spot', r:3.0, wind:1.7, dmg:720 },   // a DNA coil erupting under you
+    matrix_rain: { k:'spot', r:1.9, wind:1.5, dmg:480 },   // columns of code
+    mutation:    { k:'spot', r:8.0, wind:1.9, dmg:700 },   // a mutation nova round the boss
+    firewall:    { k:'line', w:1.4, wind:1.7, dmg:760 },   // a wall of code across the arena
+    neural:      { k:'line', w:.8,  wind:1.0, dmg:560 },   // lightning lances from the brain
+    horizon:     { k:'spot', r:5.4, wind:2.0, dmg:900 },   // the heart's event horizon
+    codon:       { k:'spot', r:2.0, wind:1.3, dmg:520 },   // codon bombs
+    singularity: { k:'line', w:.9,  wind:1.6, dmg:680 },   // radial beams out of the heart
+  };
+  const rnd = (a, b) => a + Math.random()*(b - a), cl = (v, a, b) => Math.max(a, Math.min(b, v)), r2 = v => Math.round(v*100)/100;
+  function add(h, rel, a, o){ const A = AB[a]; h.L.push(Object.assign({ id:h.n++, a, f:Math.round(rel + A.wind*1000) }, o)); }
+  function spotNear(p, spread){ return { tx:r2(cl(p.x + rnd(-spread, spread), X0, X1)), tz:r2(cl(p.z + rnd(-spread, spread), Z0, Z1)) }; }
+  function spotAny(){ return { tx:r2(rnd(X0, X1)), tz:r2(rnd(Z0, Z1)) }; }
+  function ray(x, z, ang, len){ return { x:r2(x), z:r2(z), tx:r2(x + Math.sin(ang)*len), tz:r2(z + Math.cos(ang)*len) }; }
+  // one pattern per cast, cycling through the form's list
+  const PAT = {
+    1: [ (s, h, rel, P) => { P.forEach(p => { for(let i = 0; i < 3; i++) add(h, rel + i*180, 'nucleotide', spotNear(p, 3.5)); }); for(let i = 0; i < 4; i++) add(h, rel + i*150, 'nucleotide', spotAny()); },
+         (s, h, rel, P) => { const [bx, bz] = C.point(s); P.forEach(p => { const a = Math.atan2(p.x - bx, p.z - bz); [-.2, .2].forEach(o => add(h, rel, 'helix_lance', ray(bx, bz, a + o, 34))); }); },
+         (s, h, rel, P) => { P.forEach(p => add(h, rel, 'telomere', { tx:r2(p.x), tz:r2(p.z) })); } ],
+    2: [ (s, h, rel, P) => { for(let i = 0; i < 12; i++) add(h, rel + i*90, 'matrix_rain', spotAny()); P.forEach(p => add(h, rel + 300, 'matrix_rain', { tx:r2(p.x), tz:r2(p.z) })); },
+         (s, h, rel, P) => { const [bx, bz] = C.point(s); add(h, rel, 'mutation', { tx:r2(bx), tz:r2(bz) }); },
+         (s, h, rel, P) => { const [bx, bz] = C.point(s); P.forEach(p => { const a = Math.atan2(p.x - bx, p.z - bz); [-.32, 0, .32].forEach(o => add(h, rel, 'helix_lance', ray(bx, bz, a + o, 34))); }); },
+         (s, h, rel, P) => { P.forEach(p => add(h, rel, 'telomere', { tx:r2(p.x), tz:r2(p.z) })); } ],
+    3: [ (s, h, rel, P) => { P.forEach((p, i) => add(h, rel + i*250, 'firewall', { x:X0, z:r2(p.z), tx:X1, tz:r2(p.z) })); },
+         (s, h, rel, P) => { const [bx, bz] = C.point(s); P.forEach(p => { const a = Math.atan2(p.x - bx, p.z - bz); add(h, rel, 'neural', ray(bx, bz, a, 34)); add(h, rel + 350, 'neural', ray(bx, bz, a + rnd(-.3, .3), 34)); }); },
+         (s, h, rel, P) => { for(let i = 0; i < 10; i++) add(h, rel + i*90, 'matrix_rain', spotAny()); P.forEach(p => add(h, rel + 200, 'matrix_rain', { tx:r2(p.x), tz:r2(p.z) })); } ],
+    4: [ (s, h, rel, P) => { const [hx, hz] = C.point(s); add(h, rel, 'horizon', { tx:r2(hx), tz:r2(hz) }); },
+         (s, h, rel, P) => { for(let i = 0; i < 16; i++) add(h, rel + i*70, 'codon', spotAny()); P.forEach(p => add(h, rel + 250, 'codon', { tx:r2(p.x), tz:r2(p.z) })); },
+         (s, h, rel, P) => { const [hx, hz] = C.point(s), o = rnd(0, Math.PI*2); for(let i = 0; i < 8; i++) add(h, rel, 'singularity', ray(hx, hz, o + i*Math.PI/4, 20)); },
+         (s, h, rel, P) => { P.forEach(p => { for(let i = 0; i < 2; i++) add(h, rel + i*200, 'nucleotide', spotNear(p, 2.5)); }); } ],
+  };
+  function touch(e, p){
+    const A = AB[e.a];
+    if(A.k === 'spot') return (p.x - e.tx)**2 + (p.z - e.tz)**2 <= A.r*A.r;
+    const dx = e.tx - e.x, dz = e.tz - e.z, sp = dx*dx + dz*dz, t = cl(((p.x - e.x)*dx + (p.z - e.z)*dz)/(sp || 1), 0, 1);
+    return (p.x - e.x - t*dx)**2 + (p.z - e.z - t*dz)**2 <= A.w*A.w;
+  }
+  function run(s, now, people, io){
+    let h = s.hk;
+    if(!h) h = s.hk = { L:[], n:1, i:0, b:s.since, p:s.phase, nx:now + 2500 - s.since };
+    if(h.b !== s.since){ const d = h.b - s.since; h.L.forEach(e => { e.f += d; }); h.nx += d; h.b = s.since; }
+    const rel = now - s.since;
+    for(const e of h.L){ if(e.done || rel < e.f) continue; e.done = 1; for(const p of people) if(touch(e, p)) io.hit(p, AB[e.a].dmg); }
+    const before = h.L.length; h.L = h.L.filter(e => rel < e.f + 1500); let changed = h.L.length !== before;
+    if(h.p !== s.phase){ h.p = s.phase; h.i = 0; h.nx = rel + 2000; }
+    if(rel >= h.nx && people.length && s.mode !== 'tear'){
+      const list = PAT[s.phase] || PAT[1]; list[h.i % list.length](s, h, rel, people); h.i++;
+      h.nx = rel + (s.phase === 4 ? 2500 : s.phase === 3 ? 2800 : 3000); changed = true;
+    }
+    if(changed) s.seq++;
+  }
+  const tick0 = C.tick;
+  C.tick = function(s, now, people, io){ const r = tick0.apply(this, arguments); try { run(s, now, people, io); } catch(e){} return r; };
+  return { AB, HP, touch };
+})();
+if(typeof ZONE_BOSS_HP !== 'undefined' && ZONE_BOSS_HP.helix_lab) ZONE_BOSS_HP.helix_lab.hp = ComparatorKit.HP;
+// a898 BOSSKIT:END
 function tickZoneBoss(game, zoneName, zone) {
   if(zoneName==='helix_lab') return ComparatorServer.tick(game,zone);
   const cfg = ZBOSS_SERVER[zoneName];
