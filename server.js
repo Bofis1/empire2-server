@@ -810,7 +810,160 @@ const TILE = 1.5; // a486 — MUST equal the client TILE (10_core_setup: const T
 // ══════════════════════════════════════════════════════════
 // ZONE BOSS HP — server-authoritative boss HP per zone
 // ══════════════════════════════════════════════════════════
+// Both the lobby and Play Offline run this clock. Coordinates are world units.
+const Comparator = (() => {
+  const name='THE HELIX COMPARATOR', hp=2500000, x=80.5*1.5, z=17.5*1.5;
+  const hearts=[[x-6,z+3],[x+5,z+5],[x,z-3]];
+  const north=16.6, south=41.8, halfWidth=9, gapRadius=1.65, biteRadius=15, biteHalf=.53;
+  function inside(p){
+    return p && p.x>=78 && p.x<163.5 && p.z>=16.5 && p.z<42;
+  }
+  function start(now){
+    return {phase:1,mode:'scan',since:now,seq:1,cycle:0,axis:x,gap:x,yaw:0,site:0,wave:0,ids:[]};
+  }
+  function cue(s,mode,now){
+    s.mode=mode; s.since=now; s.seq++;
+  }
+  function point(s){return s.phase===4 ? hearts[s.site] : [x,z];}
+  function strike(s,now,h,m,d){
+    if(!s || !Number.isFinite(d) || d<=0 || h<=0) return 0;
+    if(s.phase===3 && s.mode!=='core') return 0;
+    if(s.phase===4 && (s.mode!=='heart' || now-s.since>=4000)) return 0;
+    const floor=s.phase===1 ? .75 : s.phase===2 ? .5 : s.phase===3 ? (s.wave===1?.375:.25) : 0;
+    return Math.min(Math.floor(d),Math.max(0,h-Math.round(m*floor)));
+  }
+  function evolution(s,now,h,m,summon){
+    if(h<=0) return;
+    if(s.phase===1 && h<=m*.75){
+      s.phase=2; cue(s,'track',now);
+    } else if((s.phase===2 && h<=m*.5) || (s.phase===3 && s.wave===1 && h<=m*.375)){
+      s.phase=3; s.wave++;
+      s.ids=summon(s.wave); cue(s,'linked',now);
+    } else if(s.phase===3 && h<=m*.25){
+      s.phase=4; s.site=0; cue(s,'tear',now);
+    }
+  }
+  function nearest(people){
+    let target=null,closest=Infinity;
+    for(const p of people){
+      const d=(p.x-x)**2+(p.z-z)**2;
+      if(d<closest && !p.hidden){target=p;closest=d;}
+    }
+    return target;
+  }
+  function front(elapsed){return north+(south-north)*Math.min(1,Math.max(0,elapsed/2300));}
+  function tick(s,now,people,io){
+    const dt=now-s.since;
+    switch(s.mode){
+    case 'scan': {
+      const p=nearest(people);
+      if(dt<800 || !p) break;
+      s.axis=Math.max(78+halfWidth,Math.min(163.5-halfWidth,p.x));
+      s.gap=Math.max(s.axis-halfWidth+2,Math.min(s.axis+halfWidth-2,p.x+(s.cycle++%2 ? -3 : 3)));
+      cue(s,'rungs',now); break;
+    }
+    case 'rungs': if(dt>=1800){io.hits.clear();io.front=north-.8;cue(s,'sweep',now);} break;
+    case 'sweep': {
+      const edge=front(dt);
+      for(const p of people){
+        if(!io.hits.has(p.id) && Math.abs(p.x-s.axis)<=halfWidth && Math.abs(p.x-s.gap)>gapRadius &&
+            p.z>=io.front-.55 && p.z<=edge+.55){io.hits.add(p.id);io.hit(p,580);}
+      }
+      io.front=edge;
+      if(dt>=2450) cue(s,'scan',now);
+      break;
+    }
+    case 'track': {
+      const p=nearest(people);
+      if(p){s.yaw=Math.atan2(p.x-x,p.z-z);if(dt>=1450) cue(s,'lock',now);}
+      break;
+    }
+    case 'lock':
+      if(dt>=1050){
+        for(const p of people){
+          const dx=p.x-x,dz=p.z-z,d=Math.hypot(dx,dz);
+          if(d<=biteRadius && (d<.35 || dx*Math.sin(s.yaw)+dz*Math.cos(s.yaw)>=d*Math.cos(biteHalf))) io.hit(p,780);
+        }
+        cue(s,'bite',now);
+      } break;
+    case 'bite': if(dt>=1650) cue(s,'track',now); break;
+    case 'linked': {
+      const alive=s.ids.filter(io.alive);
+      if(alive.length!==s.ids.length){s.ids=alive;s.seq++;}
+      if(!alive.length) cue(s,'core',now);
+      break;
+    }
+    case 'tear': if(dt>=2600) cue(s,'heart',now); break;
+    case 'heart': if(dt>=4000){s.site=(s.site+1)%hearts.length;cue(s,'tear',now);} break;
+    }
+  }
+  const waves=[['beige_revenant','beige_revenant'],['beige_revenant','helix_cyborg','beige_revenant']];
+  return {name,hp,x,z,inside,start,strike,evolution,tick,front,point,hearts,north,south,halfWidth,gapRadius,biteRadius,biteHalf,waves};
+})();
+// A fresh host adapter belongs to each native zone boss, including after its respawn.
+const ComparatorServer = (() => {
+  function admits(p){
+    return p._comparatorClient && isTargetable(p) && p._helix?.visit.owner===p && p._helix.visit.stacks>=25 && Comparator.inside(p);
+  }
+  function encounter(game,zone){
+    const b=zone.boss;
+    if(b._comparator) return b._comparator;
+    const s=Comparator.start(Date.now()), zoneName='helix_lab';
+    b.x=Comparator.x; b.z=Comparator.z;
+    const io={hits:new Set(),alive:id=>zone.enemies.some(e=>e.id===id && e.active && e.hp>0),
+      hit:(p,d)=>_cvHitPlayer(game,zoneName,p.player,-1,d,b.x,b.z),
+      summon(wave){
+        const ids=[];
+        for(const type of Comparator.waves[wave-1]){
+          const a=HelixMobs.stats[type];
+          _zbSummon({b,zone,zoneName,game},type,1,a.hp,a.atk,a.spd,0,0,a.dmgReduction,3);
+          ids.push(zone.enemies[zone.enemies.length-1].id);
+        }
+        return ids;
+      }};
+    return b._comparator={s,io,last:-1,at:0};
+  }
+  function sync(game,zone,now){
+    const b=zone.boss, f=encounter(game,zone), s=f.s;
+    b.phase=s.phase; [b.x,b.z]=Comparator.point(s);
+    if(f.last===s.seq && now-f.at<(s.mode==='track'?150:1000)) return;
+    f.last=s.seq; f.at=now;
+    broadcastToZone(game.id,'helix_lab',{type:'sv_comparator',zone:'helix_lab',state:s,age:now-s.since,hp:b.hp,maxHp:b.maxHp});
+  }
+  function tick(game,zone){
+    const b=zone.boss;
+    if(!b || b.hp<=0) return;
+    const people=getTargetablePlayersInZone(game.id,'helix_lab').filter(admits)
+      .map(p=>({id:p.pid,x:p.x,z:p.z,hidden:_mpStealthed(p),player:p}));
+    // Arrival/clearance and the client spawn request can reach the lobby one
+    // frame apart. The room also wakes on authoritative presence.
+    if(!b.spawned){
+      if(!people.length) return;
+      b.spawned=true;
+      broadcastToZone(game.id,'helix_lab',{type:'sv_boss_spawned',zone:'helix_lab',bossName:b.name,hp:b.hp,maxHp:b.maxHp});
+    }
+    const f=encounter(game,zone),now=Date.now();
+    Comparator.tick(f.s,now,people,f.io);
+    sync(game,zone,now);
+  }
+  function limit(game,zone,p,data,dmg){
+    if(!admits(p) || !zone.boss.spawned) return 0;
+    const b=zone.boss,f=encounter(game,zone);
+    if(f.s.phase===4 && !(Math.hypot(data.bx-b.x,data.bz-b.z)<2)) return 0;
+    return Comparator.strike(f.s,Date.now(),b.hp,b.maxHp,dmg);
+  }
+  function afterHit(game,zone){
+    const b=zone.boss;
+    if(!b.hp){delete b._comparator;return;}
+    const f=encounter(game,zone),now=Date.now();
+    Comparator.evolution(f.s,now,b.hp,b.maxHp,f.io.summon);
+    sync(game,zone,now);
+  }
+  return {admits,tick,limit,afterHit};
+})();
+
 const ZONE_BOSS_HP = {
+  helix_lab: {hp:Comparator.hp, name:Comparator.name},
   patrol:           { hp:30000,    name:'SERPENT TITAN MK-VII' },   // a741 — re-armed (was 18k); Lv 5, below the Wildmother (Lv 10, 50k)
   cemetery:         { hp:90000,    name:'THE LICH KING' },   // a717 — rebuilt (was 64k)
   void:             { hp:70000,    name:'VOID WRAITH PRIME' },   // a725 — rebuilt (was 54k)
@@ -11877,6 +12030,7 @@ function _kxTickEnt(game, zoneName, h, tps){
 }
 
 function tickZoneBoss(game, zoneName, zone) {
+  if(zoneName==='helix_lab') return ComparatorServer.tick(game,zone);
   const cfg = ZBOSS_SERVER[zoneName];
   if (!cfg) return;
   const b = zone.boss;
@@ -19706,6 +19860,7 @@ wss.on('connection', ws => {
       case 'sv_enter_zone': {
         if(data.zone!==HelixLayout.id) HelixServer.leave(player);
         player.zone = data.zone;
+        player._comparatorClient=player.zone==='helix_lab' && data.comparator===1;
         player._arriving = true; player._graceUntil = 0;   // a752 — the x/z we hold are from the zone you just left
         player.downed = false; player.dead = false;   // a578 — arriving somewhere means you're up
         // a783 — names come from the online account only (was: taken from data.name)
@@ -19886,6 +20041,7 @@ wss.on('connection', ws => {
       //   Same class of defect as the a551 armour lock, inverted: a vulnerability that
       //   never actually made the boss vulnerable.
       case 'sv_hit_boss': {
+        if(player.zone==='helix_lab' && !ComparatorServer.admits(player)) break;
         if (!player.gameId || !player.zone) break;
         const g = games.get(player.gameId);
         if (!g) break;
@@ -19910,6 +20066,7 @@ wss.on('connection', ws => {
         }
         if (!zone.boss) break;
         const b = zone.boss;
+        if(player.zone==='helix_lab' && !b.spawned) break;
         // v93.0-a116 -- if boss exists but isn\'t marked spawned, mark it spawned NOW.
         // This prevents the case where the boss was reset (e.g. on depth transition)
         // but the client already started attacking and the spawned flag was stale.
@@ -19946,8 +20103,13 @@ wss.on('connection', ws => {
         let _inDmg = data.dmg || 1;
         if (player.zone === 'forge' && b._fcWeak) _inDmg = Math.floor(_inDmg * 1.6);
         if (player.zone === 'the_reach' && b._keLinkDR) _inDmg = Math.max(1, Math.floor(_inDmg * (1 - b._keLinkDR)));   // a619 — Sentient Link
+        if(player.zone==='helix_lab'){
+          _inDmg=ComparatorServer.limit(g,zone,player,data,_inDmg);
+          if(!_inDmg) break;
+        }
         const bdmg = Math.min(_inDmg, 999999);
         b.hp = Math.max(0, b.hp - bdmg);
+        if(player.zone==='helix_lab') ComparatorServer.afterHit(g,zone);
         _mpHelpAdd(b, player.name);   // mpfix E2 — this player helped
         const _mpBossHelp = b.hp <= 0 ? _mpHelpList(b, g.id, player.zone, player.name) : null;   // mpfix E2 — everyone in the zone who damaged it
 
@@ -19972,7 +20134,7 @@ wss.on('connection', ws => {
         //   sharing its ladder with this one; the config is the single source of truth now.
         const pct = b.hp / b.maxHp;
         const oldPhase = b.phase;
-        if (!ZBOSS_SERVER[player.zone]) {
+        if (player.zone!=='helix_lab' && !ZBOSS_SERVER[player.zone]) {
           if (b.phase === 1 && pct <= 0.75) b.phase = 2;
           else if (b.phase === 2 && pct <= 0.50) b.phase = 3;
           else if (b.phase === 3 && pct <= 0.25) b.phase = 4;
@@ -20408,6 +20570,7 @@ wss.on('connection', ws => {
       }
 
       case 'sv_boss_spawned': {
+        if(player.zone==='helix_lab' && !ComparatorServer.admits(player)) break;
         // a851 — any player can wake a boss now, so the server enforces the 5-minute cooldown
         { const _cg = player.gameId && games.get(player.gameId), _cz = _cg && _cg.zones[player.zone], _cb = _cz && _cz.boss;
           if (_cb && !_cb.spawned && _cb.hp <= 0 && _cb.killedAt && player.zone !== 'convergence' && player.zone !== 'the_reach') {
