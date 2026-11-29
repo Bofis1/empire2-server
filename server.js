@@ -12153,12 +12153,12 @@ function _kxTickEnt(game, zoneName, h, tps){
 }
 
 // a898 BOSSKIT:BEGIN
-// a898 — THE HELIX COMPARATOR, Bofis' pass (shared by the game and the server; no THREE here).
-//   40M HP, and on top of dyrm's four forms a second layer of DNA and matrix attacks, a different set in each form.
+// a898/a899 — THE HELIX COMPARATOR, Bofis' pass (shared by the game and the server; no THREE here).
+//   20M HP; it walks, teleports and flanks; it tears reality open; and on top of dyrm's four forms a second layer of DNA and matrix attacks, a different set in each form.
 //   Every attack is written into the boss state (s.hk) with its spot and its moment, so the server's state broadcast
 //   carries it to every player and the game draws the warning and the blast from it. Times are kept relative to s.since.
 const ComparatorKit = (() => {
-  const C = Comparator, HP = 40000000;
+  const C = Comparator, HP = 20000000;   // a899: 20M (the Keeper of the End stays the biggest)
   C.hp = HP;
   const X0 = 79, X1 = 162.5, Z0 = 17.5, Z1 = 41;   // inside the arena walls
   const AB = {
@@ -12172,12 +12172,24 @@ const ComparatorKit = (() => {
     horizon:     { k:'spot', r:5.4, wind:2.0, dmg:900 },   // the heart's event horizon
     codon:       { k:'spot', r:2.0, wind:1.3, dmg:520 },   // codon bombs
     singularity: { k:'line', w:.9,  wind:1.6, dmg:680 },   // radial beams out of the heart
+    warp:        { k:'spot', r:2.6, wind:.9,  dmg:420 },   // a899: it blinks out and lands here (teleport and flank)
+    tear:        { k:'line', w:1.5, wind:1.8, dmg:820 },   // a899: reality rips open along this line and the void pours through
   };
   const rnd = (a, b) => a + Math.random()*(b - a), cl = (v, a, b) => Math.max(a, Math.min(b, v)), r2 = v => Math.round(v*100)/100;
   function add(h, rel, a, o){ const A = AB[a]; h.L.push(Object.assign({ id:h.n++, a, f:Math.round(rel + A.wind*1000) }, o)); }
   function spotNear(p, spread){ return { tx:r2(cl(p.x + rnd(-spread, spread), X0, X1)), tz:r2(cl(p.z + rnd(-spread, spread), Z0, Z1)) }; }
   function spotAny(){ return { tx:r2(rnd(X0, X1)), tz:r2(rnd(Z0, Z1)) }; }
   function ray(x, z, ang, len){ return { x:r2(x), z:r2(z), tx:r2(x + Math.sin(ang)*len), tz:r2(z + Math.cos(ang)*len) }; }
+  // a899: REALITY TEAR. Lines straight through each player from wall to wall, then a second set crossing them
+  function wallLine(x, z, ang){
+    const dx = Math.sin(ang), dz = Math.cos(ang); let t0 = -1e9, t1 = 1e9;
+    [[dx, x, X0, X1], [dz, z, Z0, Z1]].forEach(([d, o, lo, hi]) => { if(Math.abs(d) < 1e-6) return; const a = (lo - o)/d, b = (hi - o)/d; t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b)); });
+    return { x:r2(x + dx*t0), z:r2(z + dz*t0), tx:r2(x + dx*t1), tz:r2(z + dz*t1) };
+  }
+  function tears(s, h, rel, P){
+    P.forEach(p => { const a = rnd(0, Math.PI); add(h, rel, 'tear', wallLine(p.x, p.z, a)); add(h, rel + 900, 'tear', wallLine(p.x + rnd(-2, 2), p.z + rnd(-2, 2), a + Math.PI/2 + rnd(-.4, .4))); });
+    add(h, rel + 450, 'tear', wallLine(rnd(X0 + 8, X1 - 8), rnd(Z0 + 4, Z1 - 4), rnd(0, Math.PI)));
+  }
   // one pattern per cast, cycling through the form's list
   const PAT = {
     1: [ (s, h, rel, P) => { P.forEach(p => { for(let i = 0; i < 3; i++) add(h, rel + i*180, 'nucleotide', spotNear(p, 3.5)); }); for(let i = 0; i < 4; i++) add(h, rel + i*150, 'nucleotide', spotAny()); },
@@ -12189,11 +12201,13 @@ const ComparatorKit = (() => {
          (s, h, rel, P) => { P.forEach(p => add(h, rel, 'telomere', { tx:r2(p.x), tz:r2(p.z) })); } ],
     3: [ (s, h, rel, P) => { P.forEach((p, i) => add(h, rel + i*250, 'firewall', { x:X0, z:r2(p.z), tx:X1, tz:r2(p.z) })); },
          (s, h, rel, P) => { const [bx, bz] = C.point(s); P.forEach(p => { const a = Math.atan2(p.x - bx, p.z - bz); add(h, rel, 'neural', ray(bx, bz, a, 34)); add(h, rel + 350, 'neural', ray(bx, bz, a + rnd(-.3, .3), 34)); }); },
-         (s, h, rel, P) => { for(let i = 0; i < 10; i++) add(h, rel + i*90, 'matrix_rain', spotAny()); P.forEach(p => add(h, rel + 200, 'matrix_rain', { tx:r2(p.x), tz:r2(p.z) })); } ],
+         (s, h, rel, P) => { for(let i = 0; i < 10; i++) add(h, rel + i*90, 'matrix_rain', spotAny()); P.forEach(p => add(h, rel + 200, 'matrix_rain', { tx:r2(p.x), tz:r2(p.z) })); },
+         tears ],
     4: [ (s, h, rel, P) => { const [hx, hz] = C.point(s); add(h, rel, 'horizon', { tx:r2(hx), tz:r2(hz) }); },
          (s, h, rel, P) => { for(let i = 0; i < 16; i++) add(h, rel + i*70, 'codon', spotAny()); P.forEach(p => add(h, rel + 250, 'codon', { tx:r2(p.x), tz:r2(p.z) })); },
          (s, h, rel, P) => { const [hx, hz] = C.point(s), o = rnd(0, Math.PI*2); for(let i = 0; i < 8; i++) add(h, rel, 'singularity', ray(hx, hz, o + i*Math.PI/4, 20)); },
-         (s, h, rel, P) => { P.forEach(p => { for(let i = 0; i < 2; i++) add(h, rel + i*200, 'nucleotide', spotNear(p, 2.5)); }); } ],
+         (s, h, rel, P) => { P.forEach(p => { for(let i = 0; i < 2; i++) add(h, rel + i*200, 'nucleotide', spotNear(p, 2.5)); }); },
+         tears ],
   };
   function touch(e, p){
     const A = AB[e.a];
@@ -12201,14 +12215,56 @@ const ComparatorKit = (() => {
     const dx = e.tx - e.x, dz = e.tz - e.z, sp = dx*dx + dz*dz, t = cl(((p.x - e.x)*dx + (p.z - e.z)*dz)/(sp || 1), 0, 1);
     return (p.x - e.x - t*dx)**2 + (p.z - e.z - t*dz)**2 <= A.w*A.w;
   }
+  // a899: IT MOVES. The boss's spot lives in s.hk.m (times relative to s.since like the attacks), so every player draws it in the same place.
+  //   'walk' glides there; 'blink' vanishes and lands there in a burst (a 'warp' attack at the landing spot). Phase 4 keeps dyrm's three hearts.
+  const HOME = [C.x, C.z], WALK = 5.5, BLINK = 900;
+  const CLK = (typeof window !== 'undefined' && typeof performance !== 'undefined') ? () => performance.now() : () => Date.now();
+  function mpos(m, rel){
+    if(!m) return HOME;
+    if(m.k === 'walk'){ const u = cl((rel - m.t0)/Math.max(1, m.t1 - m.t0), 0, 1), e = u*u*(3 - 2*u); return [m.x0 + (m.x1 - m.x0)*e, m.z0 + (m.z1 - m.z0)*e]; }
+    return rel < m.t1 ? [m.x0, m.z0] : [m.x1, m.z1];
+  }
+  const point0 = C.point;
+  C.point = function(s){ if(!s || s.phase === 4 || !s.hk || !s.hk.m) return point0.apply(this, arguments); return mpos(s.hk.m, CLK() - s.since); };
+  function walk(h, rel, x0, z0, x1, z1){ x1 = r2(cl(x1, X0 + 2, X1 - 2)); z1 = r2(cl(z1, Z0 + 2, Z1 - 2)); h.m = { k:'walk', x0:r2(x0), z0:r2(z0), x1, z1, t0:rel, t1:rel + Math.max(500, Math.hypot(x1 - x0, z1 - z0)/WALK*1000) }; }
+  function blink(h, rel, x0, z0, x1, z1, flank){
+    x1 = r2(cl(x1, X0 + 2, X1 - 2)); z1 = r2(cl(z1, Z0 + 2, Z1 - 2));
+    h.m = { k:'blink', x0:r2(x0), z0:r2(z0), x1, z1, t0:rel, t1:rel + BLINK, fl:flank ? 1 : 0 };
+    add(h, rel + BLINK - AB.warp.wind*1000, 'warp', { x:r2(x0), z:r2(z0), tx:x1, tz:z1, fl:flank ? 1 : 0 });
+  }
+  function closest(P, x, z){ let b = null, d = Infinity; for(const p of P){ if(p.hidden) continue; const q = (p.x - x)**2 + (p.z - z)**2; if(q < d){ d = q; b = p; } } return b; }
+  function move(s, h, rel, P){
+    if(!h.m) h.m = { k:'walk', x0:C.x, z0:C.z, x1:C.x, z1:C.z, t0:rel, t1:rel };
+    if(s.phase === 4 || rel < h.m.t1) return false;
+    const [x, z] = mpos(h.m, rel);
+    if(s.phase === 3 && s.mode === 'linked'){   // back home while the defenders hold the link (dyrm's cables run from there)
+      if(Math.hypot(x - C.x, z - C.z) > .6){ blink(h, rel, x, z, C.x, C.z, false); return true; } return false;
+    }
+    const p = closest(P, x, z); if(!p) return false;
+    const toward = Math.atan2(p.x - x, p.z - z);
+    if(s.phase === 2){   // once per tracking window: flank behind you or stalk in, then lock and bite from there
+      if(s.mode !== 'track' || h.ts === s.since) return false; h.ts = s.since;
+      if(Math.random() < .6) blink(h, rel, x, z, p.x + Math.sin(toward)*4.5, p.z + Math.cos(toward)*4.5, true);
+      else { const a = toward + rnd(-.9, .9); walk(h, rel, x, z, p.x - Math.sin(a)*5, p.z - Math.cos(a)*5); }
+      return true;
+    }
+    if(rel < (h.mn || 0)) return false;
+    const i = (h.mi = (h.mi || 0) + 1);
+    if(s.phase === 3){ const a = rnd(0, Math.PI*2), d = rnd(6, 9); blink(h, rel, x, z, p.x + Math.sin(a)*d, p.z + Math.cos(a)*d, false); h.mn = rel + BLINK + rnd(1600, 2600); return true; }
+    if(i % 3 === 2) blink(h, rel, x, z, p.x + Math.sin(toward)*4.5, p.z + Math.cos(toward)*4.5, true);   // phase 1: stalk, stalk, flank
+    else if(i % 6 === 0) blink(h, rel, x, z, rnd(X0 + 6, X1 - 6), rnd(Z0 + 4, Z1 - 4), false);
+    else { const a = toward + rnd(-1.2, 1.2); walk(h, rel, x, z, p.x - Math.sin(a)*rnd(5, 8), p.z - Math.cos(a)*rnd(5, 8)); }
+    h.mn = h.m.t1 + rnd(700, 1500); return true;
+  }
   function run(s, now, people, io){
     let h = s.hk;
     if(!h) h = s.hk = { L:[], n:1, i:0, b:s.since, p:s.phase, nx:now + 2500 - s.since };
-    if(h.b !== s.since){ const d = h.b - s.since; h.L.forEach(e => { e.f += d; }); h.nx += d; h.b = s.since; }
+    if(h.b !== s.since){ const d = h.b - s.since; h.L.forEach(e => { e.f += d; }); h.nx += d; if(h.m){ h.m.t0 += d; h.m.t1 += d; } if(h.mn) h.mn += d; h.b = s.since; }
     const rel = now - s.since;
     for(const e of h.L){ if(e.done || rel < e.f) continue; e.done = 1; for(const p of people) if(touch(e, p)) io.hit(p, AB[e.a].dmg); }
     const before = h.L.length; h.L = h.L.filter(e => rel < e.f + 1500); let changed = h.L.length !== before;
     if(h.p !== s.phase){ h.p = s.phase; h.i = 0; h.nx = rel + 2000; }
+    if(people.length && move(s, h, rel, people)) changed = true;
     if(rel >= h.nx && people.length && s.mode !== 'tear'){
       const list = PAT[s.phase] || PAT[1]; list[h.i % list.length](s, h, rel, people); h.i++;
       h.nx = rel + (s.phase === 4 ? 2500 : s.phase === 3 ? 2800 : 3000); changed = true;
@@ -12216,8 +12272,20 @@ const ComparatorKit = (() => {
     if(changed) s.seq++;
   }
   const tick0 = C.tick;
-  C.tick = function(s, now, people, io){ const r = tick0.apply(this, arguments); try { run(s, now, people, io); } catch(e){} return r; };
-  return { AB, HP, touch };
+  C.tick = function(s, now, people, io){
+    // a899: the face bites from wherever it now stands (dyrm's bite is measured from the room's centre)
+    try { if(s.phase === 2 && s.mode === 'lock' && now - s.since >= 1050 && s.hk && s.hk.m){
+      const [bx, bz] = mpos(s.hk.m, now - s.since);
+      for(const p of people){ const dx = p.x - bx, dz = p.z - bz, d = Math.hypot(dx, dz);
+        if(d <= C.biteRadius && (d < .35 || dx*Math.sin(s.yaw) + dz*Math.cos(s.yaw) >= d*Math.cos(C.biteHalf))) io.hit(p, 780); }
+      s.mode = 'bite'; s.since = now; s.seq++;
+    } } catch(e){}
+    const r = tick0.apply(this, arguments);
+    try { run(s, now, people, io);
+      if(s.phase === 2 && s.mode === 'track' && s.hk && s.hk.m){ const [bx, bz] = mpos(s.hk.m, now - s.since), p = closest(people, bx, bz); if(p) s.yaw = Math.atan2(p.x - bx, p.z - bz); }
+    } catch(e){}
+    return r; };
+  return { AB, HP, touch, mpos, HOME };
 })();
 if(typeof ZONE_BOSS_HP !== 'undefined' && ZONE_BOSS_HP.helix_lab) ZONE_BOSS_HP.helix_lab.hp = ComparatorKit.HP;
 // a898 BOSSKIT:END
