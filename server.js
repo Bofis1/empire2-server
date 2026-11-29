@@ -13,6 +13,93 @@ const server = http.createServer(app);
 //   any legitimate message (the biggest is a full character save) with headroom.
 const wss = new WebSocketServer({ server, maxPayload: 1536 * 1024 });   // a580 — big characters (see SAVE_MAX_BYTES)
 
+// Shared tile map and exposure rules for the Helix Laboratory client and review server.
+const HelixLayout = (() => {
+  const id = 'helix_lab', size = 160, tile = 1.5;
+  const gates = [{z:74, need:10}, {z:51, need:15}, {z:28, need:25}];
+  const period = 60000, radius = tile * 4, maxStacks = 40;
+
+  function blocked(tx, tz){
+    const x = Math.floor(tx), z = Math.floor(tz);
+    if(z > 96) return x < 20 || x > 140 || z > 154;
+    if(z < 10 || x <= 51 || x >= 109) return true;
+    if(z === 10) return true;
+    if((z === 96 || z === 74 || z === 51 || z === 28) && (x < 76 || x > 84)) return true;
+    // Chamber plinths flank the central aisle. Both mob steering and the player use this mask.
+    if((x >= 58 && x <= 63) || (x >= 97 && x <= 102))
+      return Math.abs(z-84) <= 2 || Math.abs(z-63) <= 2 || Math.abs(z-40) <= 2;
+    return false;
+  }
+
+  function denied(wz, stacks){
+    for(const gate of gates) if(stacks < gate.need && wz < (gate.z + 1) * tile) return gate;
+    return null;
+  }
+
+  function inPulse(x, z, ex, ez){
+    const dx = x-ex, dz = z-ez;
+    return dx*dx + dz*dz <= radius*radius;
+  }
+  return {id, size, tile, gates, period, radius, maxStacks, blocked, denied, inPulse};
+})();
+
+// The server rolls each death once. Only living players within its burst get a private stack update.
+const HelixServer = (() => {
+  const L = HelixLayout;
+  let sequence = 0;
+  function message(ws,v,sync){
+    send(ws,{type:'sv_helix_defects',zone:L.id,visit:v.id,rev:v.rev,stacks:v.stacks,sync});
+  }
+  function leave(p){
+    if(!p._helix) return;
+    const {game, key, visit}=p._helix;
+    if(visit.owner===p && game._helixVisits.get(key)===visit) game._helixVisits.delete(key);
+    delete p._helix;
+  }
+  function enter(ws,p,game){
+    if(!game || !p.acct || !p.ochar) return;
+    const key = p.acct+'/'+p.ochar;
+    if(p._helix && (game!==p._helix.game || key!==p._helix.key)) leave(p);
+    if(!game._helixVisits) game._helixVisits=new Map();
+    let visit=game._helixVisits.get(key);
+    if(!visit){
+      visit={id:++sequence,rev:0,stacks:0,elapsed:0,last:Date.now(),owner:p};
+      game._helixVisits.set(key,visit);
+    } else if(visit.owner!==p){ visit.owner=p; visit.last=Date.now(); }
+    p._helix={game,key,visit};
+    message(ws,visit,true);
+  }
+  function add(ws,v,n){
+    v.stacks=Math.min(L.maxStacks,v.stacks+n);
+    v.rev++;
+    message(ws,v,false);
+  }
+  function state(ws,p){
+    const ref=p._helix;
+    if(!ref || ref.visit.owner!==p || p.zone!==L.id) return;
+    const v=ref.visit, now=Date.now(), delta=now-v.last;
+    v.last=now;
+    if(!p.dead && !p.downed && p.hp>0){
+      // Presence frames are normally 6 Hz. Reconnecting resumes the visit's partial minute.
+      if(delta>=0 && delta<10000) v.elapsed+=delta;
+      if(v.elapsed>=L.period){ const n=Math.floor(v.elapsed/L.period); v.elapsed%=L.period; add(ws,v,n); }
+    }
+    const gate=L.denied(p.z,v.stacks);
+    if(gate){ p.x=80.5*L.tile; p.z=(gate.z+2)*L.tile;
+      send(ws,{type:'sv_helix_gate',zone:L.id,visit:v.id,need:gate.need}); }
+  }
+  function death(gameId, data){
+    if(!Number.isFinite(data.ex) || !Number.isFinite(data.ez) || Math.random()>=.5) return;
+    data.helixPulse=true;
+    players.forEach((p,ws)=>{
+      if(p.gameId!==gameId || p.zone!==L.id || !p._helix || p._helix.visit.owner!==p ||
+         p._arriving || p.dead || p.downed || !(p.hp>0) || ws.readyState!==1) return;
+      if(L.inPulse(p.x,p.z,data.ex,data.ez)) add(ws,p._helix.visit,1);
+    });
+  }
+  return {enter,leave,state,death};
+})();
+
 const players = new Map(); // ws -> player obj
 const games   = new Map(); // gameId -> game obj
 let nextGameId = 1;
@@ -314,7 +401,179 @@ function getAllSavesForUser(name) {
 // ══════════════════════════════════════════════════════════
 // ENEMY STATS — mirrors spawnZoneEnemies in the client
 // ══════════════════════════════════════════════════════════
+// Main game and dev server share these spawn slots, flight paths, and attack timings.
+const HelixMobs = (() => {
+  const bird = 'rift_pterodactyl', scientist = 'helix_scientist', desktop = 'beige_revenant', guard = 'helix_cyborg';
+  const stats = Object.assign(Object.create(null),{
+    [bird]:      {hp:92000,  atk:440, spd:.073, aggroRange:12, reward:1800, expR:2700, py:0, dmgReduction:.04},
+    [scientist]: {hp:122000, atk:405, spd:.045, aggroRange:15, reward:2200, expR:3500, py:0, dmgReduction:.08},
+    [desktop]:   {hp:154000, atk:465, spd:.056, aggroRange:12, reward:2300, expR:3650, py:0, dmgReduction:.12},
+    [guard]:     {hp:196000, atk:575, spd:.040, aggroRange:14, reward:2700, expR:4100, py:0, dmgReduction:.18}
+  });
+  // Range/width in world units. Fliers dive, revenants swipe, guards sweep a short
+  // shock lance, and scientists paint a long thin line that can be sidestepped.
+  const attack = {
+    [bird]:      {reach:2.9,  width:.94, windup:.40, cooldown:2.60, color:0xf9b283},
+    [scientist]: {reach:11.5, width:.72, windup:1.05, cooldown:3.80, color:0x59ffe8},
+    [desktop]:   {reach:2.8,  width:1.18, windup:.55, cooldown:2.90, color:0xffb34d},
+    [guard]:     {reach:5.1,  width:.98, windup:.85, cooldown:3.40, color:0xf46f87}
+  };
+  const spawns = [], flockSlots = new Map();
+  // Distinct approaches and V formations. The patch of ground around the cab and
+  // the centerline from it to the front door remain clear of initial aggro.
+  for(const [cx,cz,count] of [[45,108,1],[113,129,1],[57,129,2],[106,109,4],[61,112,6]]){
+    for(let i=0;i<count;i++){
+      const rank=Math.ceil(i/2), side=(i%2 ? -1 : 1)*rank;
+      const tx=cx+side, tz=cz-rank;
+      spawns.push({tx,tz,type:bird});
+      flockSlots.set(tz*256+tx,{cx,cz,side,rank});
+    }
+  }
+  function addRoom(packs){
+    for(const [x,z,types] of packs){
+      types.forEach((type,i)=>spawns.push({type,tx:x+(i%2)*2,tz:z+Math.floor(i/2)*2}));
+    }
+  }
+  addRoom([[62,87,[desktop,scientist]], [91,88,[desktop,guard]], [70,79,[scientist,desktop]],
+           [96,79,[scientist,guard]]]);
+  addRoom([[66,65,[scientist,desktop,guard]], [91,65,[desktop,desktop,scientist]],
+           [68,56,[guard,scientist,desktop]], [94,56,[scientist,guard,desktop]]]);
+  addRoom([[65,42,[scientist,desktop,guard,desktop]], [92,43,[guard,scientist,desktop,guard]],
+           [67,33,[desktop,guard,scientist,desktop]], [95,33,[guard,scientist,desktop,guard]]]);
+
+  // Stable on both authorities, including a fresh respawn in the same formation slot.
+  function section(z,tile){
+    const tz=Math.floor(z/tile);
+    if(tz>96) return 0;
+    let ward=1;
+    for(const gate of HelixLayout.gates){ if(tz>gate.z) break; ward++; }
+    return ward;
+  }
+  function inWard(hz,x,z,tile){
+    return section(z,tile)===section(hz,tile) && !HelixLayout.blocked(x/tile,z/tile);
+  }
+  // Knockbacks, fear and crowd separation also move actors. Remember their
+  // last valid point so a push into a tank or across a gate stops at the lip.
+  function settle(e,p,hx,hz,tile){
+    if(inWard(hz,p.x,p.z,tile)){
+      e._hlSafeX=p.x; e._hlSafeZ=p.z;
+      return false;
+    }
+    p.x=e._hlSafeX ?? hx;
+    p.z=e._hlSafeZ ?? hz;
+    return true;
+  }
+  function patrol(hx,hz,tile,now){
+    const slot=flockSlots.get(Math.round(hz/tile)*256+Math.round(hx/tile));
+    if(!slot) return {x:hx,z:hz,yaw:0};
+    const phase=now*.33+slot.cx, sin=Math.sin(phase), cos=Math.cos(phase);
+    const yaw=Math.atan2(4.0*cos,-2.4*sin);
+    const side=slot.side*1.40, trail=slot.rank*.98;
+    return {x:(slot.cx+4.0*sin+side*Math.cos(yaw)-trail*Math.sin(yaw))*tile,
+            z:(slot.cz+2.4*cos-side*Math.sin(yaw)-trail*Math.cos(yaw))*tile,yaw};
+  }
+  // The attacker keeps its own ward. A defender behind a bulkhead cannot aggro
+  // or damage a party on the other side. The birds always turn back at the facade.
+  function canTarget(e,p,hz,tile,target,force=false){
+    if(!target || section(target.z,tile)!==section(hz,tile)) return false;
+    const reach=force ? 27 : stats[e.type].aggroRange;
+    return (p.x-target.x)**2+(p.z-target.z)**2 <= reach*reach;
+  }
+  function move(p,x,z,speed,dt,canWalk){
+    const dx=x-p.x, dz=z-p.z, length=Math.hypot(dx,dz);
+    if(length<.04) return;
+    const scale=Math.min(1,speed*dt/length), nx=p.x+dx*scale, nz=p.z+dz*scale;
+    if(canWalk(nx,nz)){ p.x=nx; p.z=nz; }
+    else if(canWalk(nx,p.z)) p.x=nx;
+    else if(canWalk(p.x,nz)) p.z=nz;
+  }
+  function obstruction(x,z,tx,tz,tile,canWalk){
+    const dx=tx-x,dz=tz-z,steps=Math.ceil(Math.hypot(dx,dz)/(tile*.5));
+    for(let n=1;n<=steps;n++){
+      const px=x+dx*n/steps,pz=z+dz*n/steps;
+      if(!canWalk(px,pz)) return {x:px,z:pz,open:(n-1)/steps};
+    }
+    return null;
+  }
+  // Each containment plinth is rectangular. Pick an open corner around the
+  // first plinth in our line of sight; a full tile-grid search isn't necessary.
+  function plinthCorner(p,target,block,tile,canWalk){
+    const x=Math.floor(block.x/tile), z=Math.floor(block.z/tile);
+    function edge(dx,dz){
+      let n=0;
+      while(n<8 && !canWalk((x+.5+n*dx)*tile,(z+.5+n*dz)*tile)) n++;
+      return ((dx ? x : z)+.5+n*(dx || dz))*tile;
+    }
+    let best=null, cost=Infinity;
+    for(const tx of [edge(-1,0),edge(1,0)]) for(const tz of [edge(0,-1),edge(0,1)]){
+      const walk=Math.hypot(tx-p.x,tz-p.z);
+      if(walk<tile*.3 || obstruction(p.x,p.z,tx,tz,tile,canWalk)) continue;
+      const lastLeg=obstruction(tx,tz,target.x,target.z,tile,canWalk);
+      const score=walk+Math.hypot(tx-target.x,tz-target.z)+(lastLeg ? tile*10 : 0);
+      if(score<cost){best={x:tx,z:tz};cost=score;}
+    }
+    return best;
+  }
+  function step(e,p,hx,hz,target,tile,now,canWalk){
+    const hit=attack[e.type], isBird=e.type===bird;
+    const dt=Math.max(0,Math.min(.2,now-(e._hlAt ?? now)));
+    e._hlAt=now;
+    if(!target){
+      e._hlAim=null; e._hlNext=0; e._hlVia=null; e._hlSightAt=0;
+      const dest=isBird ? patrol(hx,hz,tile,now) : {x:hx,z:hz};
+      const dx=dest.x-p.x, dz=dest.z-p.z;
+      if(Math.abs(dx)+Math.abs(dz)>.03){
+        e._hlYaw=Math.atan2(dx,dz);
+        move(p,dest.x,dest.z,isBird ? 6.5 : 2.5,dt,canWalk);
+      } else if(isBird) e._hlYaw=dest.yaw;
+      return;
+    }
+    if(e._hlAim){
+      if(now<e._hlAim.at) return;
+      const line=e._hlAim;
+      e._hlAim=null; e._hlNext=now+hit.cooldown;
+      return {kind:'fire',type:e.type,x:p.x,z:p.z,tx:line.tx,tz:line.tz};
+    }
+    const dx=target.x-p.x, dz=target.z-p.z, d=Math.hypot(dx,dz);
+    if(now>=(e._hlSightAt || 0)){
+      const block=obstruction(p.x,p.z,target.x,target.z,tile,canWalk);
+      e._hlVia=block ? plinthCorner(p,target,block,tile,canWalk) : null;
+      e._hlSightAt=now+.45;
+    }
+    if(e._hlVia){
+      const dest=e._hlVia;
+      if(Math.hypot(p.x-dest.x,p.z-dest.z)>.16){
+        e._hlYaw=Math.atan2(dest.x-p.x,dest.z-p.z);
+        move(p,dest.x,dest.z,e.spd*60,dt,canWalk);
+        return;
+      }
+      e._hlVia=null; e._hlSightAt=0;
+    }
+    e._hlYaw=Math.atan2(dx,dz);
+    if(d>hit.reach-.35){
+      const desired=Math.max(0,d-hit.reach+.45), scale=desired/(d || 1);
+      move(p,p.x+dx*scale,p.z+dz*scale,e.spd*60,dt,canWalk);
+    }
+    if(d>hit.reach || now<(e._hlNext || 0)) return;
+    // Target life, stealth, sight and range are checked afresh when the windup fires.
+    let len=hit.reach/(d || 1);
+    const block=obstruction(p.x,p.z,p.x+dx*len,p.z+dz*len,tile,canWalk);
+    if(block){ len*=block.open; if(len<1) return; }
+    const tx=p.x+dx*len, tz=p.z+dz*len;
+    e._hlAim={tx,tz,at:now+hit.windup};
+    return {kind:'warn',type:e.type,x:p.x,z:p.z,tx,tz};
+  }
+  function touches(line,x,z,tile){
+    if(section(line.z,tile)!==section(z,tile)) return false;
+    const dx=line.tx-line.x, dz=line.tz-line.z, span=dx*dx+dz*dz;
+    const t=Math.max(0,Math.min(1,((x-line.x)*dx+(z-line.z)*dz)/(span || 1)));
+    return (x-line.x-t*dx)**2+(z-line.z-t*dz)**2 <= attack[line.type].width**2;
+  }
+  return {bird,stats,attack,spawns,section,inWard,settle,patrol,canTarget,step,touches};
+})();
+
 const ENEMY_STATS = {
+  ...HelixMobs.stats,
   drone:             {hp:150,   atk:8,   spd:0.04,  aggroRange:6,  reward:15,   expR:4,    dmgReduction:0},
   soldier:           {hp:270,   atk:16,  spd:0.032, aggroRange:6,  reward:35,   expR:10,   dmgReduction:0},
   elite:             {hp:540,   atk:28,  spd:0.038, aggroRange:9,  reward:80,   expR:22,   dmgReduction:0},
@@ -1584,6 +1843,7 @@ function _reWallAt(x, z){ x = Math.floor(x); z = Math.floor(z); if(x < 0 || z < 
 function _reWalkable(wx, wz){ return !_reWallAt(wx/TILE, wz/TILE); }
 
 const ZONE_SPAWNS = {
+  helix_lab:HelixMobs.spawns,
   outpost: [],
   sanctuary: [], // Safe hub — no enemies
   carport: [],   // a583 — skycar dealership, safe
@@ -5120,6 +5380,7 @@ function broadcastToGame(gameId, data, exclude = null) {
 }
 
 function broadcastToZone(gameId, zone, data, exclude = null) {
+  if(zone===HelixLayout.id && data.type==='sv_enemy_killed') HelixServer.death(gameId,data);
   const msg = JSON.stringify(data);
   players.forEach((p, ws) => {
     if (p.gameId === gameId && p.zone === zone && ws !== exclude && ws.readyState === 1) {
@@ -12875,6 +13136,7 @@ function tickGame(game) {
           e.active = true; e.hp = e.maxHp;
           e.x = e.spawnX; e.z = e.spawnZ;
           e.respawnTimer = 0; e.aggroed = false; e._tgt = null;   // a597
+          if(zoneName==='helix_lab' && HelixMobs.stats[e.type]){ e._hlAim=null; e._hlNext=0; }
           e._mpHelp = null;   // mpfix W4 — a new life, new helpers
           e._bxCalled = 0;    // mpfix W8 — a new bixie can call her sisters again
           changed.push(e);
@@ -12896,6 +13158,31 @@ function tickGame(game) {
       // mpfix S6 — the player it was chasing went into stealth: it loses them (it may pick up someone else in range)
       if (e.aggroed && e._spT && _mpStealthed(e._spT)) { e.aggroed = false; e._tgt = null; e._spT = null; }
 
+      if(zoneName==='helix_lab' && HelixMobs.stats[e.type]){
+        let target=null, closest=Infinity;
+        for(const p of targetPlayers){
+          if(_mpStealthed(p)) continue;
+          const locked=p.name===e._tgt && Date.now()-(e._tgtAt || 0)<HIT_LOCK_MS;
+          if(!HelixMobs.canTarget(e,e,e.spawnZ,TILE,p,locked)) continue;
+          const d=(p.x-e.x)**2+(p.z-e.z)**2;
+          if(locked || d<closest){ target=p; closest=d; if(locked) break; }
+        }
+        const px=e.x,pz=e.z;
+        e.aggroed=!!target; e._spT=target; e._spN=game._spN || 0;
+        const line=HelixMobs.step(e,e,e.spawnX,e.spawnZ,target,TILE,Date.now()/1000,
+          (x,z)=>HelixMobs.inWard(e.spawnZ,x,z,TILE));
+        if(px!==e.x || pz!==e.z) changed.push(e);
+        if(line){
+          broadcastToZone(game.id,zoneName,{type:'sv_fx',vt:'helix_mob_action',zone:zoneName,eid:e.id,line});
+          if(line.kind==='fire') for(const p of targetPlayers){
+            if(!_mpStealthed(p) && HelixMobs.touches(line,p.x,p.z,TILE)){
+              const to=wsByPid.get(p.pid);
+              if(to) send(to,{type:'sv_enemy_attack',zone:zoneName,eid:e.id,ex:e.x,ez:e.z,dmg:e.atk});
+            }
+          }
+        }
+        return;
+      }
       // Find nearest player in zone
       let nearestPlayer = null, nearestDist = Infinity;
       targetPlayers.forEach(p => {   // a578 — never chase a downed or dead player
@@ -16830,6 +17117,9 @@ function tickGame(game) {
 
     _e2CrowdSpread(game, zoneName, zone, changed);   // a692 — mobs keep their distance and surround the player
 
+    if(zoneName==='helix_lab' && hasPlayers) zone.enemies.forEach(e=>{
+      if(e.active && HelixMobs.stats[e.type] && HelixMobs.settle(e,e,e.spawnX,e.spawnZ,TILE) && !changed.includes(e)) changed.push(e);
+    });
     // a645 — RIFT VALE: whatever moved a mob this tick (chase, rift dash, phase strike,
     //   bespoke kits), it never ends standing over open void — slide or step back.
     if (zoneName === 'riftvale') zone.enemies.forEach(e => {
@@ -19258,6 +19548,7 @@ wss.on('connection', ws => {
       }
 
       case 'leave_game':
+        HelixServer.leave(player);
         if(player.gameId){
           const lg = games.get(player.gameId);
           if(lg && lg.tun){
@@ -19298,6 +19589,7 @@ wss.on('connection', ws => {
         if (typeof data.hp === 'number')  player.hp    = data.hp;
         if (typeof data.mhp === 'number') player.maxHp = data.mhp;
         if (data.dn !== undefined)        player.downed = !!data.dn;
+        if(player.zone===HelixLayout.id) HelixServer.state(ws,player);
         player._stAt = Date.now();   // mpfix S5 — when the last position arrived (speed check for long-reach hits)
         if (data.stealth !== undefined) { const _st = !!data.stealth; if (_st && !player.stealth) player._stealthAt = Date.now(); player.stealth = _st; }   // mpfix S6
         if (player.gameId) {
@@ -19412,6 +19704,7 @@ wss.on('connection', ws => {
       }
 
       case 'sv_enter_zone': {
+        if(data.zone!==HelixLayout.id) HelixServer.leave(player);
         player.zone = data.zone;
         player._arriving = true; player._graceUntil = 0;   // a752 — the x/z we hold are from the zone you just left
         player.downed = false; player.dead = false;   // a578 — arriving somewhere means you're up
@@ -19439,6 +19732,7 @@ wss.on('connection', ws => {
           console.log(`[sv_enter_zone] DROPPED — game not found for ${player.name} gameId=${player.gameId}`);
           break;
         }
+        if(data.zone===HelixLayout.id) HelixServer.enter(ws,player,g);
         const zoneEnemyCount = g.zones[data.zone] ? g.zones[data.zone].enemies.length : 0;
         const activeCount = g.zones[data.zone] ? g.zones[data.zone].enemies.filter(e=>e.active).length : 0;
         console.log(`[sv_enter_zone] Sending snapshot: zone=${data.zone} total=${zoneEnemyCount} active=${activeCount}`);
@@ -19487,7 +19781,9 @@ wss.on('connection', ws => {
         if (!zone) break;
         const e = zone.enemies.find(en => en.id === data.id && en.active);
         if (!e) break;
+        if(player.zone===HelixLayout.id && HelixLayout.denied(e.z,player._helix?.visit.stacks || 0)) break;
 
+        if (player.zone==='helix_lab' && HelixMobs.stats[e.type] && HelixMobs.section(e.z,TILE)!==HelixMobs.section(player.z,TILE)) break;
         // Anti-cheat distance check — 24 units for ranged/magic, 10 for melee
         if (player.x !== undefined) {
           let _ox = player.x, _oz = player.z;
