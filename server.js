@@ -571,6 +571,129 @@ const HelixMobs = (() => {
   }
   return {bird,stats,attack,spawns,section,inWard,settle,patrol,canTarget,step,touches};
 })();
+// a896 HELIXKIT:BEGIN
+// a896 — HELIX KIT (Bofis): shared by the game and the server, loaded right after dyrm's HelixMobs.
+//   * the lab's creatures get far more HP and harder hits (and pay more for it)
+//   * every creature type has its own set of abilities, each with its own shape, wind-up, cooldown and damage
+//   * the pterodactyls are spread over the whole yard, each circling its own patch of sky
+//   No THREE here: the server runs this file too.
+const HelixKit = (() => {
+  const M = HelixMobs, B = 'rift_pterodactyl', S = 'helix_scientist', D = 'beige_revenant', G = 'helix_cyborg';
+
+  // ── stronger creatures: about 10x HP, ~1.5x hits; gold and XP x3 ──
+  const HP  = { [B]:950000, [S]:1500000, [D]:1850000, [G]:2600000 };
+  const ATK = { [B]:640,    [S]:620,     [D]:700,     [G]:860 };
+  for(const t in HP){ const s = M.stats[t]; if(!s || s._hk) continue;
+    s.hp = HP[t]; s.atk = ATK[t]; s.reward = Math.round(s.reward*3); s.expR = Math.round(s.expR*3); s._hk = 1; }
+
+  // ── abilities. shape: line (beam from the caster), fan (n beams), spot (circle on the target's spot), self (circle round the caster)
+  //   reach/r/w in world units, wind = wind-up seconds (the warning), cd = own cooldown, dmg = x the creature's hit, fx = status on a hit
+  const AB = {
+    [B]: [ { id:'dive',        shape:'line', reach:3.3,  w:1.0,  wind:.45, cd:2.4,  dmg:1.0 },
+           { id:'talon_rake',  shape:'fan',  reach:4.8,  w:.55,  n:3, spread:.45, wind:.7, cd:5.5, dmg:.85 },
+           { id:'shriek',      shape:'self', r:4.8,      wind:1.0, cd:10,   dmg:.7,  fx:'slow' } ],
+    [S]: [ { id:'dna_lance',   shape:'line', reach:13,   w:.8,   wind:1.0, cd:3.4,  dmg:1.1,  fx:'root' },
+           { id:'gene_splice', shape:'fan',  reach:11.5, w:.55,  n:3, spread:.30, wind:1.2, cd:6.5, dmg:.9 },
+           { id:'mutagen',     shape:'spot', reach:12.5, r:3.1,  wind:1.55, cd:8.5, dmg:1.35, fx:'poison' } ],
+    [D]: [ { id:'code_stream', shape:'line', reach:10.5, w:.9,   wind:.9,  cd:3.0,  dmg:1.0,  fx:'glitch' },
+           { id:'data_rain',   shape:'spot', reach:11.5, r:3.4,  wind:1.5, cd:7.0,  dmg:1.4 },
+           { id:'blue_screen', shape:'self', r:5.4,      wind:1.2, cd:10.5, dmg:1.15, fx:'slow' } ],
+    [G]: [ { id:'shock_lance', shape:'line', reach:5.4,  w:1.05, wind:.75, cd:2.6,  dmg:1.0 },
+           { id:'laser_sweep', shape:'fan',  reach:9.5,  w:.45,  n:5, spread:.24, wind:1.05, cd:4.8, dmg:.9 },
+           { id:'annihilator', shape:'line', reach:16.5, w:1.3,  wind:1.75, cd:6.5, dmg:2.2, fx:'burn' },
+           { id:'orbital',     shape:'spot', reach:15.5, r:3.1,  wind:1.95, cd:9.5, dmg:1.9, fx:'burn' } ],
+  };
+  const BY = {}; for(const t in AB) AB[t].forEach(a => { BY[a.id] = Object.assign({ type:t }, a); });
+  // how close each type walks in before it starts casting (dyrm's step walks to attack[type].reach)
+  const ENGAGE = { [B]:3.3, [S]:10.5, [D]:8.5, [G]:8.0 };
+  for(const t in ENGAGE) if(M.attack[t]) M.attack[t].reach = ENGAGE[t];
+
+  // ── the yard's flocks: 24 birds in singles and pairs over the whole approach, none on the cab road ──
+  const NEST = [[33,108,1],[40,124,2],[35,142,1],[47,103,2],[50,135,1],[58,118,2],[63,146,1],[45,150,1],
+                [97,103,2],[104,121,1],[110,139,2],[118,108,1],[125,128,2],[127,146,1],[96,146,1],[114,152,1],[66,104,1]];
+  if(!M._hkSpawns){ M._hkSpawns = 1;
+    const keep = M.spawns.filter(s => s.type !== B), birds = [];
+    NEST.forEach(([x,z,n]) => { for(let i = 0; i < n; i++) birds.push({ tx:x + i*3, tz:z + (i ? 2 : 0), type:B }); });
+    M.spawns.length = 0; birds.concat(keep).forEach(s => M.spawns.push(s));
+  }
+  // each bird circles its own nest: an oval of its own size, speed and direction, picked from where it nests
+  function seed(hx, hz, tile){ const a = Math.round(hx/tile)*73856093 ^ Math.round(hz/tile)*19349663; return ((a >>> 0) % 1000)/1000; }
+  function orbit(hx, hz, tile, now){
+    const s = seed(hx, hz, tile), R = (4.2 + s*4.2)*tile, dir = s > .5 ? 1 : -1, w = (.42 + s*.22)*dir, ph = now*w + s*6.283;
+    return { x:hx + R*Math.cos(ph), z:hz + R*.62*Math.sin(ph) };
+  }
+  function moveTo(p, x, z, speed, dt, canWalk){
+    const dx = x - p.x, dz = z - p.z, L = Math.hypot(dx, dz); if(L < .03) return;
+    const k = Math.min(1, speed*dt/L), nx = p.x + dx*k, nz = p.z + dz*k;
+    if(canWalk(nx, nz)){ p.x = nx; p.z = nz; } else if(canWalk(nx, p.z)) p.x = nx; else if(canWalk(p.x, nz)) p.z = nz;
+  }
+  function clip(x, z, tx, tz, tile, canWalk){   // shorten a beam at the first wall it meets
+    const dx = tx - x, dz = tz - z, n = Math.ceil(Math.hypot(dx, dz)/(tile*.5));
+    for(let i = 1; i <= n; i++){ const px = x + dx*i/n, pz = z + dz*i/n; if(!canWalk(px, pz)) return { tx:x + dx*(i - 1)/n, tz:z + dz*(i - 1)/n }; }
+    return { tx, tz };
+  }
+  function fits(a, d){ return a.shape === 'self' ? d <= a.r*.85 : d <= (a.reach || 0) - .2; }
+
+  const step0 = M.step;
+  M.step = function(e, p, hx, hz, target, tile, now, canWalk){
+    const list = AB[e.type]; if(!list) return step0.apply(this, arguments);
+    if(e.type === B && !target){   // circling, unhurried
+      const dt = Math.max(0, Math.min(.2, now - (e._hlAt ?? now))); e._hlAt = now;
+      e._hlAim = null; e._hkAim = null; e._hlNext = 0; e._hlVia = null;
+      const o = orbit(hx, hz, tile, now); e._hlYaw = Math.atan2(o.x - p.x, o.z - p.z);
+      moveTo(p, o.x, o.z, 7.2, dt, canWalk);
+      return;
+    }
+    if(!target){ e._hkAim = null; return step0.apply(this, arguments); }
+    const out = step0.apply(this, arguments);
+    if(!out) return;
+    if(out.kind === 'warn'){
+      if(!e._hkCd){ e._hkCd = {}; list.forEach((a, i) => { if(i) e._hkCd[a.id] = now + a.cd*(.25 + .2*i); }); }   // specials come in one by one, not all at the first swing
+      const d = Math.hypot(target.x - p.x, target.z - p.z), cd = e._hkCd;
+      const ready = list.filter(a => (cd[a.id] || 0) <= now && fits(a, d));
+      if(!ready.length){ e._hlAim = null; e._hlNext = now + .3; return; }
+      // the specials (later in the list) win when ready; the basic one fills the gaps
+      const a = ready[ready.length - 1];
+      const ux = (target.x - p.x)/(d || 1), uz = (target.z - p.z)/(d || 1);
+      const L = { kind:'warn', type:e.type, ab:a.id, x:p.x, z:p.z, tx:p.x, tz:p.z, seq:(e._hkSeq = ((e._hkSeq || 0) + 1) % 1000) };
+      if(a.shape === 'line' || a.shape === 'fan'){
+        const c = a.shape === 'line' ? clip(p.x, p.z, p.x + ux*a.reach, p.z + uz*a.reach, tile, canWalk) : { tx:p.x + ux*a.reach, tz:p.z + uz*a.reach };
+        L.tx = c.tx; L.tz = c.tz;
+      } else if(a.shape === 'spot'){ L.tx = target.x; L.tz = target.z; }
+      cd[a.id] = now + a.cd;
+      e._hkAim = L; e._hlAim = { tx:L.tx, tz:L.tz, at:now + a.wind };
+      return L;
+    }
+    if(out.kind === 'fire'){
+      const L = e._hkAim; e._hkAim = null; e._hlNext = now + .55;
+      if(!L) return out;
+      return Object.assign({}, L, { kind:'fire' });
+    }
+    return out;
+  };
+
+  function seg(x0, z0, x1, z1, x, z, w){
+    const dx = x1 - x0, dz = z1 - z0, sp = dx*dx + dz*dz, t = Math.max(0, Math.min(1, ((x - x0)*dx + (z - z0)*dz)/(sp || 1)));
+    return (x - x0 - t*dx)**2 + (z - z0 - t*dz)**2 <= w*w;
+  }
+  function fanLines(line, a){
+    const out = [], dx = line.tx - line.x, dz = line.tz - line.z;
+    for(let k = 0; k < a.n; k++){ const ang = (k - (a.n - 1)/2)*a.spread, c = Math.cos(ang), s = Math.sin(ang);
+      out.push([line.x, line.z, line.x + dx*c + dz*s, line.z - dx*s + dz*c]); }
+    return out;
+  }
+  const touch0 = M.touches;
+  M.touches = function(line, x, z, tile){
+    const a = line && line.ab && BY[line.ab]; if(!a) return touch0.apply(this, arguments);
+    if(M.section(line.z, tile) !== M.section(z, tile)) return false;
+    if(a.shape === 'spot' || a.shape === 'self') return (x - line.tx)**2 + (z - line.tz)**2 <= a.r*a.r;
+    if(a.shape === 'line') return seg(line.x, line.z, line.tx, line.tz, x, z, a.w);
+    return fanLines(line, a).some(f => seg(f[0], f[1], f[2], f[3], x, z, a.w));
+  };
+  function mult(line){ const a = line && line.ab && BY[line.ab]; return a ? a.dmg : 1; }
+  return { AB, BY, mult, fanLines, orbit, seed };
+})();
+// a896 HELIXKIT:END
 
 const ENEMY_STATS = {
   ...HelixMobs.stats,
@@ -13331,7 +13454,7 @@ function tickGame(game) {
           if(line.kind==='fire') for(const p of targetPlayers){
             if(!_mpStealthed(p) && HelixMobs.touches(line,p.x,p.z,TILE)){
               const to=wsByPid.get(p.pid);
-              if(to) send(to,{type:'sv_enemy_attack',zone:zoneName,eid:e.id,ex:e.x,ez:e.z,dmg:e.atk});
+              if(to) send(to,{type:'sv_enemy_attack',zone:zoneName,eid:e.id,ex:e.x,ez:e.z,dmg:Math.round(e.atk*HelixKit.mult(line))});   // a896 — each ability hits its own amount
             }
           }
         }
