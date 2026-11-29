@@ -84,7 +84,8 @@ const HelixServer = (() => {
       if(delta>=0 && delta<10000) v.elapsed+=delta;
       if(v.elapsed>=L.period){ const n=Math.floor(v.elapsed/L.period); v.elapsed%=L.period; add(ws,v,n); }
     }
-    const gate=L.denied(p.z,v.stacks);
+    // a905: a Delve or an Apex Trial lies outside the lab's own map, where there are no interlocks to send anyone back to
+    const gate=(p.x < L.size*L.tile && p.z < L.size*L.tile) ? L.denied(p.z,v.stacks) : null;
     if(gate){ p.x=80.5*L.tile; p.z=(gate.z+2)*L.tile;
       send(ws,{type:'sv_helix_gate',zone:L.id,visit:v.id,need:gate.need}); }
   }
