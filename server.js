@@ -12291,6 +12291,144 @@ const ComparatorKit = (() => {
 })();
 if(typeof ZONE_BOSS_HP !== 'undefined' && ZONE_BOSS_HP.helix_lab) ZONE_BOSS_HP.helix_lab.hp = ComparatorKit.HP;
 // a898 BOSSKIT:END
+// a917 XUA:BEGIN
+// a917 XUA LAYOUT (Bofis): the plan of Xua, shared by the game and the server (no THREE here).
+//   240 x 240 tiles. West: the landing pad where you arrive (and the gate back to Xeron). Middle: the megalopolis,
+//   islands of round towers between wide streets, a long boulevard with a canal and two bridges. East: a maze of
+//   curving buildings you must fight through, and behind it the round arena of The Watchful Eye.
+const XuaLayout = (() => {
+  const N = 240, TILE = 1.5;
+  const G = new Uint8Array(N * N);   // 1 = blocked
+  const at = (x, z) => z * N + x;
+  const block = (x, z) => { if(x >= 0 && z >= 0 && x < N && z < N) G[at(x, z)] = 1; };
+  const open = (x, z) => { if(x >= 0 && z >= 0 && x < N && z < N) G[at(x, z)] = 0; };
+  function rng(seed){ let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+  const R = rng(9137);
+
+  // the edge
+  for(let i = 0; i < N; i++) for(let k = 0; k < 4; k++){ block(i, k); block(i, N - 1 - k); block(k, i); block(N - 1 - k, i); }
+
+  // ── the city: lots (x 24-50, 74-100, 124-150) x (z 14-44, 62-92, 148-178, 196-226), each with 2-4 round towers ──
+  const towers = [];   // {x, z, r} in tiles: the footprints (the game builds a curved tower on each)
+  const LX = [[24, 50], [74, 100], [124, 150]], LZ = [[14, 44], [60, 92], [148, 180], [196, 226]];
+  LX.forEach(([x0, x1]) => LZ.forEach(([z0, z1]) => {
+    const n = 2 + Math.floor(R() * 3), placed = [];
+    for(let tries = 0; placed.length < n && tries < 60; tries++){
+      const r = 4 + Math.floor(R() * 5), x = x0 + r + R() * (x1 - x0 - 2 * r), z = z0 + r + R() * (z1 - z0 - 2 * r);
+      if(placed.some(p => Math.hypot(p.x - x, p.z - z) < p.r + r + 4)) continue;
+      placed.push({ x, z, r });
+    }
+    placed.forEach(t => towers.push(t));
+  }));
+  towers.forEach(t => { for(let x = Math.floor(t.x - t.r); x <= Math.ceil(t.x + t.r); x++) for(let z = Math.floor(t.z - t.r); z <= Math.ceil(t.z + t.r); z++) if(Math.hypot(x - t.x, z - t.z) <= t.r) block(x, z); });
+
+  // the canal down the boulevard (z 118-122), crossed by three bridges
+  const canal = { x0:30, x1:146, z0:118, z1:122 }, bridges = [[58, 66], [104, 112]];
+  for(let x = canal.x0; x <= canal.x1; x++) if(!bridges.some(b => x >= b[0] && x <= b[1])) for(let z = canal.z0; z <= canal.z1; z++) block(x, z);
+
+  // planters with palms along the boulevard (round, small)
+  const palms = [];
+  for(let x = 36; x < 160; x += 12){ [104, 136].forEach(z => { if(bridges.some(b => x >= b[0] - 3 && x <= b[1] + 3)) return; palms.push({ x, z, r:1.6 }); }); }
+  palms.forEach(p => { for(let x = Math.floor(p.x - 2); x <= Math.ceil(p.x + 2); x++) for(let z = Math.floor(p.z - 2); z <= Math.ceil(p.z + 2); z++) if(Math.hypot(x - p.x, z - p.z) <= p.r) block(x, z); });
+
+  // ── the maze: x 168-208, z 76-156, cells of 8 tiles with 2-tile walls; in on the west at z 120, out on the east ──
+  const MZ = { x0:168, z0:76, cols:5, rows:10, cell:8 };
+  for(let x = 164; x < 210; x++) for(let z = 4; z < N - 4; z++) if(z < MZ.z0 || z >= MZ.z0 + MZ.rows * MZ.cell || x < MZ.x0) block(x, z);
+  const walls = [];   // maze wall runs, {x0,z0,x1,z1} in tiles (the game builds curving buildings on them)
+  {
+    const C = MZ.cols, Rw = MZ.rows, seen = new Uint8Array(C * Rw), E = [], S = [];   // E: wall east of cell, S: wall south of cell
+    for(let i = 0; i < C * Rw; i++){ E[i] = 1; S[i] = 1; }
+    const mr = rng(4471), stack = [0]; seen[0] = 1;
+    while(stack.length){
+      const c = stack[stack.length - 1], cx = c % C, cz = (c / C) | 0, nb = [];
+      if(cx > 0 && !seen[c - 1]) nb.push([c - 1, 'W']); if(cx < C - 1 && !seen[c + 1]) nb.push([c + 1, 'E']);
+      if(cz > 0 && !seen[c - C]) nb.push([c - C, 'N']); if(cz < Rw - 1 && !seen[c + C]) nb.push([c + C, 'S']);
+      if(!nb.length){ stack.pop(); continue; }
+      const [n, d] = nb[Math.floor(mr() * nb.length)];
+      if(d === 'E') E[c] = 0; if(d === 'W') E[n] = 0; if(d === 'S') S[c] = 0; if(d === 'N') S[n] = 0;
+      seen[n] = 1; stack.push(n);
+    }
+    // a second way through on the far side: knock out a few walls so it is a maze with loops, not one long corridor
+    for(let i = 0; i < 6; i++){ const c = Math.floor(mr() * C * Rw); if(c % C < C - 1) E[c] = 0; }
+    const x0 = MZ.x0, z0 = MZ.z0, s = MZ.cell, W = 2;
+    const wallBox = (ax, az, bx, bz) => { walls.push({ x0:ax, z0:az, x1:bx, z1:bz }); for(let x = ax; x < bx; x++) for(let z = az; z < bz; z++) block(x, z); };
+    wallBox(x0 - W, z0 - W, x0 + C * s + W, z0);             // north rim
+    wallBox(x0 - W, z0 + Rw * s, x0 + C * s + W, z0 + Rw * s + W);   // south rim
+    for(let cz = 0; cz < Rw; cz++){
+      const inRow = cz === 5;
+      if(!inRow) wallBox(x0 - W, z0 + cz * s, x0, z0 + (cz + 1) * s);               // west rim (opening at row 5)
+      if(!inRow) wallBox(x0 + C * s, z0 + cz * s, x0 + C * s + W, z0 + (cz + 1) * s);   // east rim (opening at row 5)
+      for(let cx = 0; cx < C; cx++){ const c = cz * C + cx;
+        if(E[c] && cx < C - 1) wallBox(x0 + (cx + 1) * s - 1, z0 + cz * s, x0 + (cx + 1) * s + 1, z0 + (cz + 1) * s + 1);
+        if(S[c] && cz < Rw - 1) wallBox(x0 + cx * s, z0 + (cz + 1) * s - 1, x0 + (cx + 1) * s + 1, z0 + (cz + 1) * s + 1);
+      }
+    }
+    for(let x = 160; x < x0; x++) for(let z = z0 + 5 * s; z < z0 + 6 * s; z++) open(x, z);
+  }
+
+  // ── the arena: a round floor at (224,120), r 13, reached from the maze's east mouth ──
+  const ARENA = { x:224, z:120, r:13 };
+  for(let x = 210; x < N - 4; x++) for(let z = 4; z < N - 4; z++){
+    const inA = Math.hypot(x - ARENA.x, z - ARENA.z) <= ARENA.r, mouth = x < 213 && z >= 116 && z < 124;
+    if(inA || mouth) open(x, z); else block(x, z);
+  }
+  for(let x = 208; x < 213; x++) for(let z = 116; z < 124; z++) open(x, z);
+
+  // ── the landing pad (arrival) and the gate back to Xeron ──
+  const PAD = { x:18, z:120, r:9 }, SPAWN = { x:24, z:120 }, GATE = { x:8, z:120 };
+  for(let x = 4; x < 30; x++) for(let z = 108; z < 132; z++) open(x, z);
+
+  function walk(tx, tz){ tx = Math.floor(tx); tz = Math.floor(tz); return tx >= 0 && tz >= 0 && tx < N && tz < N && !G[at(tx, tz)]; }
+  function walkW(x, z){ return walk(x / TILE, z / TILE); }   // world units
+
+  // ── creatures: where each kind lives. Xu hold the streets and the maze; the monsters the canal, the parks and the edges ──
+  const SP = [];
+  const put = (type, x, z) => { x = Math.round(x); z = Math.round(z); for(let k = 0; k < 30 && !walk(x, z); k++){ x += Math.round((R() - .5) * 6); z += Math.round((R() - .5) * 6); } if(walk(x, z)) SP.push({ tx:x, tz:z, type }); };
+  const area = (type, n, x0, x1, z0, z1) => { for(let i = 0; i < n; i++) put(type, x0 + R() * (x1 - x0), z0 + R() * (z1 - z0)); };
+  area('xua_sentinel',      9, 40, 160, 98, 142);    // the boulevard
+  area('xua_technomancer',  7, 52, 120, 46, 60);     // the north street
+  area('xua_technomancer',  3, 52, 120, 180, 194);
+  area('xua_skyrider',      8, 30, 160, 182, 196);   // the south skyway
+  area('xua_mech',          5, 100, 160, 46, 60);
+  area('xua_mech',          3, 120, 158, 98, 140);
+  area('xua_priestess',     6, 60, 150, 60, 92);     // among the north towers
+  area('xua_leviathan',     7, 34, 158, 110, 130);   // by the canal
+  area('xua_raptor',        9, 10, 160, 14, 44);     // the north parks
+  area('xua_spore_titan',   5, 10, 160, 196, 226);   // the south parks
+  area('xua_spore_titan',   2, 52, 72, 148, 180);
+  area('xua_mantis',        6, 168, 208, 76, 116);   // the maze
+  area('xua_mantis',        4, 168, 208, 124, 156);
+  area('xua_glitch_jelly',  6, 168, 208, 76, 156);
+  area('xua_glitch_jelly',  4, 100, 160, 148, 180);
+  const TYPES = ['xua_sentinel','xua_technomancer','xua_skyrider','xua_mech','xua_priestess','xua_leviathan','xua_raptor','xua_spore_titan','xua_mantis','xua_glitch_jelly'];
+
+    return { N, TILE, G, walk, walkW, towers, palms, canal, bridges, walls, MZ, ARENA, PAD, SPAWN, GATE, spawns:SP, TYPES, rng };
+})();
+const XuaStats = {   // a917 — level 130 creatures: hp, atk, spd, aggroRange, reward, expR, dmgReduction, py (hover height). Game and server.
+  xua_sentinel:     { hp:6000000, atk:900,  spd:.05,  aggroRange:13, reward:9000,  expR:9000,  dmgReduction:.30, py:0 },
+  xua_technomancer: { hp:4800000, atk:1000, spd:.04,  aggroRange:15, reward:9500,  expR:9200,  dmgReduction:.15, py:.6 },
+  xua_skyrider:     { hp:4200000, atk:950,  spd:.085, aggroRange:16, reward:9000,  expR:9000,  dmgReduction:.10, py:1.6 },
+  xua_mech:         { hp:9000000, atk:1100, spd:.028, aggroRange:14, reward:14000, expR:14000, dmgReduction:.38, py:0 },
+  xua_priestess:    { hp:5400000, atk:980,  spd:.045, aggroRange:14, reward:10000, expR:10000, dmgReduction:.20, py:.4 },
+  xua_leviathan:    { hp:7200000, atk:1050, spd:.035, aggroRange:12, reward:11000, expR:11000, dmgReduction:.25, py:0 },
+  xua_raptor:       { hp:4600000, atk:940,  spd:.10,  aggroRange:15, reward:8500,  expR:8500,  dmgReduction:.10, py:0 },
+  xua_spore_titan:  { hp:9600000, atk:1080, spd:.026, aggroRange:11, reward:14000, expR:14000, dmgReduction:.35, py:0 },
+  xua_mantis:       { hp:5200000, atk:1020, spd:.09,  aggroRange:14, reward:10000, expR:10000, dmgReduction:.15, py:0 },
+  xua_glitch_jelly: { hp:4400000, atk:960,  spd:.05,  aggroRange:15, reward:9000,  expR:9000,  dmgReduction:.05, py:1.8 },
+};
+// a917 XUA on the server: the plan (walls, spawns) and the level 130 creatures come from the shared layout.js above.
+//   The creatures walk the city's streets and the maze (they never pass through a building), the Watchful Eye holds
+//   the middle of its arena (its skills run in each player's game; the server keeps its health).
+(function(){
+  for(const t in XuaStats){ const s = XuaStats[t]; ENEMY_STATS[t] = { hp:s.hp, atk:s.atk, spd:s.spd, aggroRange:s.aggroRange, reward:s.reward, expR:s.expR, dmgReduction:s.dmgReduction }; }
+  ZONE_SPAWNS.xua = XuaLayout.spawns.map(s => ({ type:s.type, tx:s.tx, tz:s.tz }));
+  ZONE_SCALE.xua = 1.0;
+  ZONE_BOSS_HP.xua = { hp:36000000, name:'THE WATCHFUL EYE' };
+  ZONE_DMG_BASE.xua = { lvl:100, mob:300, boss:1300 };   // a917 — Xeron's 252 mob hit, +20%
+  ZBOSS_SERVER.xua = { x:XuaLayout.ARENA.x*XuaLayout.TILE, z:XuaLayout.ARENA.z*XuaLayout.TILE,
+    spd:[0, 0, 0, 0], dmg:[0, 1, 2, 3], phases:[0.66, 0.33], acd:[0, 20, 20, 20], tele:0, move:'hold' };
+})();
+// a917 XUA:END
 function tickZoneBoss(game, zoneName, zone) {
   if(zoneName==='helix_lab') return ComparatorServer.tick(game,zone);
   const cfg = ZBOSS_SERVER[zoneName];
@@ -12619,6 +12757,7 @@ function _spreadWalkFn(zoneName, zone){
     case 'fungal': return _fgWalkable; case 'the_reach': return _reWalkable; case 'forge': return _foWalkable;
     case 'dragonlair': return _dlWalkable; case 'veiled_sanctuary': return _vsWalkable; case 'caves_of_despair': return _cdWalkable;
     case 'xulcan': return _xuWalkable; case 'wyvernwastes': return _wwWalkable; case 'neon_hollow': return _nhWalkable;
+    case 'xua': return XuaLayout.walkW;   // a917
     case 'xeron': return _xrWalkable; case 'xumen_fortress': return _xfWalkable; case 'xumen': return _xcWalkable;
     case 'void_citadel': return _vcWalkable; case 'riftvale': return _rvWalkable; case 'citadel': return _ctWalkable;
     case 'convergence': { const mz = _convMazeFor(zone); return mz ? ((x, z)=>!e2ConvMazeWall(mz, x, z, TILE)) : null; }
@@ -13695,6 +13834,7 @@ function tickGame(game) {
         else if (zoneName === 'xulcan') { if (_xuWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xuWalkable(nx, e.z)) e.x = nx; else if (_xuWalkable(e.x, nz)) e.z = nz; }   // a664 — the golden towers, the outpost walls
         else if (zoneName === 'wyvernwastes') { if (_wwWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_wwWalkable(nx, e.z)) e.x = nx; else if (_wwWalkable(e.x, nz)) e.z = nz; }   // a663 — the ranges, crevasses, nest rims and crags
         else if (zoneName === 'neon_hollow') { if (_nhWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_nhWalkable(nx, e.z)) e.x = nx; else if (_nhWalkable(e.x, nz)) e.z = nz; }   // a661 — the city's buildings, wall and monorail pylons
+        else if (zoneName === 'xua') { if (XuaLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XuaLayout.walkW(nx, e.z)) e.x = nx; else if (XuaLayout.walkW(e.x, nz)) e.z = nz; }   // a917 — Xua's towers and maze
         else if (zoneName === 'xeron') { if (_xrWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xrWalkable(nx, e.z)) e.x = nx; else if (_xrWalkable(e.x, nz)) e.z = nz; }   // a660 — the towers and the edge of the disc
         else if (zoneName === 'xumen_fortress') { if (_xfWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xfWalkable(nx, e.z)) e.x = nx; else if (_xfWalkable(e.x, nz)) e.z = nz; }   // a658 — the fortress walls, hangars, cradles, tanks
         else if (zoneName === 'xumen') { if (_xcWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xcWalkable(nx, e.z)) e.x = nx; else if (_xcWalkable(e.x, nz)) e.z = nz; }   // a648 — the capital's buildings
