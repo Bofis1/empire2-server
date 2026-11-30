@@ -4780,7 +4780,8 @@ function generateConvergenceSpawns(depth, seed, copies) {
 //   is already the tankiest, so its buff is scaled down so it doesn't become a slog.
 // a614 — per-zone kill reward multiplier (gold + XP), for zones raised above their old tier
 const ZONE_REWARD_MULT = { veiled_sanctuary: 2.5 };
-const ZONE_HP_MULT = { veiled_sanctuary: 3.0, sunken_sands: 6, void: 1.15, blooming_wilds: 1.2, cemetery: 1.8, ashlands: 1.5, citadel: 1.6, frostveil: 6.0, ancient: 7.0, riftvale: 1.5, fungal: 3.0, dragonlair: 2.0 };   // a598 — Vaeltharax's Lair (Lv65) had no multiplier: its mobs averaged half the HP of Ancient Realm (Lv58)   // a558 — fungal mirrors the client kit's zone-local x3 (_tickFungalMob _fdInit)   // a538 — cemetery mirrors the client's zone-local 1.8x undead bump (on top of ZONE_SCALE 1.4)
+const ZONE_HP_MULT = { necropolis: 14, xumen_fortress: 16, neon_hollow: 17, xeron: 24, lucidwilde: 6, convergence: 15, the_reach: 7,   // a912 Long Climb (Bofis): level 100+ creatures were one swing; HP only, higher zones more
+  veiled_sanctuary: 33, sunken_sands: 6, void: 1.15, blooming_wilds: 1.2, cemetery: 1.8, ashlands: 1.5, citadel: 1.6, frostveil: 6.0, ancient: 7.0, riftvale: 1.5, fungal: 3.0, dragonlair: 2.0 };   // a598 — Vaeltharax's Lair (Lv65) had no multiplier: its mobs averaged half the HP of Ancient Realm (Lv58)   // a558 — fungal mirrors the client kit's zone-local x3 (_tickFungalMob _fdInit)   // a538 — cemetery mirrors the client's zone-local 1.8x undead bump (on top of ZONE_SCALE 1.4)
 // a537 — AVIA CANYON walkable grid. The canyon maze is generated client-side from a
 //   FIXED seed (10_core_setup _buildAviaCanyonTerrain, seed 30421987), so it's identical
 //   every load. We embed the resulting 240x240 wall bitmap (bit=1 => wall) so the server
@@ -20763,8 +20764,8 @@ wss.on('connection', ws => {
             z: s.tz * TILE,
             spawnX: s.tx * TILE,
             spawnZ: s.tz * TILE,
-            hp: Math.round(_baseHp * effectiveScale * hpMul),
-            maxHp: Math.round(_baseHp * effectiveScale * hpMul),
+            hp: Math.round(_baseHp * effectiveScale * hpMul * (ZONE_HP_MULT.convergence || 1)),      // a912: the Convergence's x15 at every depth
+            maxHp: Math.round(_baseHp * effectiveScale * hpMul * (ZONE_HP_MULT.convergence || 1)),
             atk: Math.round(convBaseAtk(s.type, st.atk) * effectiveScale * atkMul),   // a609 — attack floor too
             spd: st.spd * frenzyMul,
             aggroRange: st.aggroRange,
