@@ -12429,6 +12429,89 @@ const XuaStats = {   // a917 — level 130 creatures: hp, atk, spd, aggroRange, 
     spd:[0, 0, 0, 0], dmg:[0, 1, 2, 3], phases:[0.66, 0.33], acd:[0, 20, 20, 20], tele:0, move:'hold' };
 })();
 // a917 XUA:END
+// a921 XUA COMMAND:BEGIN
+// a921 XUA COMMAND LAYOUT (Bofis): the fortress of Xua's military fleet, level 150. Shared by the game and the server.
+//   240 x 240 tiles, all indoors: an outer hull; the arrival bay in the south (the gate back to Xua); decks of rooms
+//   cut by a BSP and joined by corridors; and at the north end the fleet hangar where Kal'Draxon waits, reached
+//   through one blast door from the spine.
+const XcLayout = (() => {
+  const N = 240, TILE = 1.5, G = new Uint8Array(N*N).fill(1);   // start solid; carve the open space
+  const at = (x, z) => z*N + x;
+  const carve = (x0, z0, x1, z1) => { for(let z = Math.max(4, z0); z < Math.min(N - 4, z1); z++) for(let x = Math.max(4, x0); x < Math.min(N - 4, x1); x++) G[at(x, z)] = 0; };
+  function rng(seed){ let s = seed >>> 0; return () => { s = (s*1664525 + 1013904223) >>> 0; return s/4294967296; }; }
+  const R = rng(15015);
+  const rooms = [], corridors = [];
+  // BSP over the decks (z 64..212)
+  function split(x0, z0, x1, z1, d){
+    const w = x1 - x0, h = z1 - z0;
+    if(d > 4 || (w < 44 && h < 44)){ const m = 4 + Math.floor(R()*3), r = { x0:x0 + m, z0:z0 + m, x1:x1 - m, z1:z1 - m, kind:['barracks','armory','server','reactor','drill','bridge'][Math.floor(R()*6)] }; rooms.push(r); carve(r.x0, r.z0, r.x1, r.z1); return r; }
+    const vert = w > h ? true : h > w ? false : R() < .5, k = .38 + R()*.24;
+    let a, b;
+    if(vert){ const sx = Math.floor(x0 + w*k); a = split(x0, z0, sx, z1, d + 1); b = split(sx, z0, x1, z1, d + 1); }
+    else { const sz = Math.floor(z0 + h*k); a = split(x0, z0, x1, sz, d + 1); b = split(x0, sz, x1, z1, d + 1); }
+    join(centre(a), centre(b)); return { x0:Math.min(a.x0, b.x0), z0:Math.min(a.z0, b.z0), x1:Math.max(a.x1, b.x1), z1:Math.max(a.z1, b.z1), cx:centre(a).x, cz:centre(a).z };
+  }
+  function centre(r){ return { x:Math.floor(r.cx != null ? r.cx : (r.x0 + r.x1)/2), z:Math.floor(r.cz != null ? r.cz : (r.z0 + r.z1)/2) }; }
+  function join(a, b){ const W = 3;   // L-shaped corridor, 7 tiles wide
+    const c1 = { x0:Math.min(a.x, b.x) - W, z0:a.z - W, x1:Math.max(a.x, b.x) + W + 1, z1:a.z + W + 1 }, c2 = { x0:b.x - W, z0:Math.min(a.z, b.z) - W, x1:b.x + W + 1, z1:Math.max(a.z, b.z) + W + 1 };
+    [c1, c2].forEach(c => { corridors.push(c); carve(c.x0, c.z0, c.x1, c.z1); }); }
+  split(8, 62, 232, 212, 0);
+  // the spine: south bay -> decks -> blast door -> hangar
+  const BAY = { x0:96, z0:214, x1:144, z1:234 }; carve(BAY.x0, BAY.z0, BAY.x1, BAY.z1);
+  const SPINE = { x0:114, z0:56, x1:126, z1:216 };
+  // the spine is broken into three sealed checkpoints so you can't run straight to the boss: it is cut at two decks
+  carve(SPINE.x0, 196, SPINE.x1, 216); carve(SPINE.x0, 130, SPINE.x1, 160); corridors.push({ x0:SPINE.x0, z0:196, x1:SPINE.x1, z1:216 }, { x0:SPINE.x0, z0:130, x1:SPINE.x1, z1:160 });
+  const HANGAR = { x0:44, z0:8, x1:196, z1:52, cx:120, cz:28 }; carve(HANGAR.x0, HANGAR.z0, HANGAR.x1, HANGAR.z1);
+  const DOOR = { x0:114, z0:50, x1:126, z1:66 }; carve(DOOR.x0, DOOR.z0, DOOR.x1, DOOR.z1);
+  // the door must meet the decks: carve down from it to the nearest open tile
+  for(let z = 66; z < 120; z++){ let open = false; for(let x = 114; x < 126; x++) if(!G[at(x, z)]) open = true; carve(114, z, 126, z + 1); if(open && z > 70) break; }
+  const ARENA = { x:120, z:30, r:20 };
+  const SPAWN = { x:120, z:226 }, GATE = { x:120, z:232 };
+  // pillars in the hangar and the big rooms: cover from beams
+  const pillars = [];
+  [[78, 20], [162, 20], [78, 40], [162, 40], [100, 14], [140, 14]].forEach(([x, z]) => { pillars.push({ x, z, r:2.2 }); });
+  rooms.forEach(r => { if((r.x1 - r.x0) > 22 && (r.z1 - r.z0) > 22) [[.3, .3], [.7, .7], [.3, .7], [.7, .3]].forEach(([u, v]) => pillars.push({ x:r.x0 + (r.x1 - r.x0)*u, z:r.z0 + (r.z1 - r.z0)*v, r:1.4 })); });
+  pillars.forEach(p => { for(let x = Math.floor(p.x - p.r); x <= Math.ceil(p.x + p.r); x++) for(let z = Math.floor(p.z - p.r); z <= Math.ceil(p.z + p.r); z++) if(Math.hypot(x - p.x, z - p.z) <= p.r) G[at(x, z)] = 1; });
+  function walk(tx, tz){ tx = Math.floor(tx); tz = Math.floor(tz); return tx >= 0 && tz >= 0 && tx < N && tz < N && !G[at(tx, tz)]; }
+  function walkW(x, z){ return walk(x/TILE, z/TILE); }
+  // anything open but not reachable from the bay gets joined to the spine
+  (function connect(){
+    for(let pass = 0; pass < 6; pass++){
+      const seen = new Uint8Array(N*N), q = [[SPAWN.x, SPAWN.z]]; seen[at(SPAWN.x, SPAWN.z)] = 1;
+      while(q.length){ const [x, z] = q.pop(); [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dz]) => { const a = x + dx, b = z + dz; if(walk(a, b) && !seen[at(a, b)]){ seen[at(a, b)] = 1; q.push([a, b]); } }); }
+      let fixed = 0;
+      rooms.forEach(r => { const c = centre(r); if(walk(c.x, c.z) && !seen[at(c.x, c.z)]){ join(c, { x:120, z:c.z }); carve(114, Math.min(c.z, 140) - 3, 126, Math.max(c.z, 140) + 4); fixed++; } });
+      if(!walk(ARENA.x, ARENA.z) || !seen[at(ARENA.x, ARENA.z)]){ carve(114, 40, 126, 140); fixed++; }
+      if(!fixed) break;
+    }
+  })();
+  // creatures: Xu officers hold the decks, mechs patrol the big halls and the hangar approach
+  const SP = [], TYPES = ['xc_marshal', 'xc_lancer', 'xc_codebreaker', 'xc_titan', 'xc_arachnid', 'xc_seraph'];
+  const put = (type, x, z) => { x = Math.round(x); z = Math.round(z); for(let k = 0; k < 40 && !walk(x, z); k++){ x += Math.round((R() - .5)*8); z += Math.round((R() - .5)*8); } if(walk(x, z) && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 16 && Math.hypot(x - ARENA.x, z - ARENA.z) > ARENA.r + 4) SP.push({ tx:x, tz:z, type }); };
+  rooms.forEach((r, i) => { const w = r.x1 - r.x0, h = r.z1 - r.z0, big = w*h > 500, n = big ? 3 : 2;
+    for(let k = 0; k < n; k++){ const t = big && k === 0 ? ['xc_titan', 'xc_arachnid', 'xc_seraph'][i % 3] : ['xc_marshal', 'xc_codebreaker', 'xc_lancer'][(i*2 + k) % 3]; put(t, r.x0 + 3 + R()*(w - 6), r.z0 + 3 + R()*(h - 6)); } });
+  corridors.forEach((c, i) => { if(i % 2) return; put(TYPES[(i/2) % 6], (c.x0 + c.x1)/2, (c.z0 + c.z1)/2); });
+  [[70, 46], [170, 46], [100, 50], [140, 50]].forEach(([x, z], i) => put(i % 2 ? 'xc_seraph' : 'xc_titan', x, z));   // the hangar guard
+  return { N, TILE, G, walk, walkW, rooms, corridors, pillars, BAY, HANGAR, DOOR, ARENA, SPAWN, GATE, SPINE, spawns:SP, TYPES };
+})();
+const XcStats = {   // a921 — level 150: hp, atk, spd, aggroRange, reward, expR, dmgReduction, py
+  xc_marshal:     { hp:8500000, atk:1500, spd:.055, aggroRange:14, reward:22000, expR:20000, dmgReduction:.35, py:0 },
+  xc_lancer:      { hp:6500000, atk:1450, spd:.09,  aggroRange:16, reward:20000, expR:19000, dmgReduction:.20, py:1.4 },
+  xc_codebreaker: { hp:6000000, atk:1550, spd:.045, aggroRange:16, reward:21000, expR:19500, dmgReduction:.15, py:.3 },
+  xc_titan:       { hp:13000000, atk:1700, spd:.026, aggroRange:15, reward:32000, expR:30000, dmgReduction:.45, py:0 },
+  xc_arachnid:    { hp:10000000, atk:1600, spd:.06,  aggroRange:15, reward:26000, expR:24000, dmgReduction:.35, py:0 },
+  xc_seraph:      { hp:8000000, atk:1650, spd:.07,  aggroRange:18, reward:25000, expR:23000, dmgReduction:.25, py:4.0 },
+};
+// a921 XUA COMMAND on the server: the fortress plan and the level 150 creatures come from cmd_layout.js above.
+(function(){
+  for(const t in XcStats){ const s = XcStats[t]; ENEMY_STATS[t] = { hp:s.hp, atk:s.atk, spd:s.spd, aggroRange:s.aggroRange, reward:s.reward, expR:s.expR, dmgReduction:s.dmgReduction }; }
+  ZONE_SPAWNS.xua_command = XcLayout.spawns.map(s => ({ type:s.type, tx:s.tx, tz:s.tz }));
+  ZONE_SCALE.xua_command = 1.0;
+  ZONE_BOSS_HP.xua_command = { hp:55000000, name:"KAL'DRAXON, THE ARMADA WYRM" };
+  ZONE_DMG_BASE.xua_command = { lvl:100, mob:420, boss:1800 };   // a921 — the hardest hits in the game
+  ZBOSS_SERVER.xua_command = { x:XcLayout.ARENA.x*XcLayout.TILE, z:XcLayout.ARENA.z*XcLayout.TILE, spd:[0, 0, 0, 0], dmg:[0, 1, 2, 3], phases:[0.66, 0.33], acd:[0, 20, 20, 20], tele:0, move:'hold' };
+})();
+// a921 XUA COMMAND:END
 function tickZoneBoss(game, zoneName, zone) {
   if(zoneName==='helix_lab') return ComparatorServer.tick(game,zone);
   const cfg = ZBOSS_SERVER[zoneName];
@@ -12757,6 +12840,7 @@ function _spreadWalkFn(zoneName, zone){
     case 'fungal': return _fgWalkable; case 'the_reach': return _reWalkable; case 'forge': return _foWalkable;
     case 'dragonlair': return _dlWalkable; case 'veiled_sanctuary': return _vsWalkable; case 'caves_of_despair': return _cdWalkable;
     case 'xulcan': return _xuWalkable; case 'wyvernwastes': return _wwWalkable; case 'neon_hollow': return _nhWalkable;
+    case 'xua_command': return XcLayout.walkW;   // a921
     case 'xua': return XuaLayout.walkW;   // a917
     case 'xeron': return _xrWalkable; case 'xumen_fortress': return _xfWalkable; case 'xumen': return _xcWalkable;
     case 'void_citadel': return _vcWalkable; case 'riftvale': return _rvWalkable; case 'citadel': return _ctWalkable;
@@ -13834,6 +13918,7 @@ function tickGame(game) {
         else if (zoneName === 'xulcan') { if (_xuWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xuWalkable(nx, e.z)) e.x = nx; else if (_xuWalkable(e.x, nz)) e.z = nz; }   // a664 — the golden towers, the outpost walls
         else if (zoneName === 'wyvernwastes') { if (_wwWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_wwWalkable(nx, e.z)) e.x = nx; else if (_wwWalkable(e.x, nz)) e.z = nz; }   // a663 — the ranges, crevasses, nest rims and crags
         else if (zoneName === 'neon_hollow') { if (_nhWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_nhWalkable(nx, e.z)) e.x = nx; else if (_nhWalkable(e.x, nz)) e.z = nz; }   // a661 — the city's buildings, wall and monorail pylons
+        else if (zoneName === 'xua_command') { if (XcLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XcLayout.walkW(nx, e.z)) e.x = nx; else if (XcLayout.walkW(e.x, nz)) e.z = nz; }   // a921 — the fortress walls
         else if (zoneName === 'xua') { if (XuaLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XuaLayout.walkW(nx, e.z)) e.x = nx; else if (XuaLayout.walkW(e.x, nz)) e.z = nz; }   // a917 — Xua's towers and maze
         else if (zoneName === 'xeron') { if (_xrWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xrWalkable(nx, e.z)) e.x = nx; else if (_xrWalkable(e.x, nz)) e.z = nz; }   // a660 — the towers and the edge of the disc
         else if (zoneName === 'xumen_fortress') { if (_xfWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xfWalkable(nx, e.z)) e.x = nx; else if (_xfWalkable(e.x, nz)) e.z = nz; }   // a658 — the fortress walls, hangars, cradles, tanks
