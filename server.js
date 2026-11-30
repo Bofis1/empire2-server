@@ -12322,9 +12322,9 @@ const XuaLayout = (() => {
   }));
   towers.forEach(t => { for(let x = Math.floor(t.x - t.r); x <= Math.ceil(t.x + t.r); x++) for(let z = Math.floor(t.z - t.r); z <= Math.ceil(t.z + t.r); z++) if(Math.hypot(x - t.x, z - t.z) <= t.r) block(x, z); });
 
-  // the canal down the boulevard (z 118-122), crossed by three bridges
+  // the canal down the boulevard (z 118-122) with two bridges over it
   const canal = { x0:30, x1:146, z0:118, z1:122 }, bridges = [[58, 66], [104, 112]];
-  for(let x = canal.x0; x <= canal.x1; x++) if(!bridges.some(b => x >= b[0] && x <= b[1])) for(let z = canal.z0; z <= canal.z1; z++) block(x, z);
+  // a920 — the canal is a lit walkway you can cross anywhere (Bofis: it read as a path, so it no longer blocks)
 
   // planters with palms along the boulevard (round, small)
   const palms = [];
