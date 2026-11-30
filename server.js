@@ -1086,7 +1086,7 @@ const ComparatorServer = (() => {
   return {admits,tick,limit,afterHit};
 })();
 
-const ZONE_BOSS_HP = {
+const ZONE_BOSS_HP = {   // a913 Boss Weight (Bofis): G10/G11 bosses lasted 7-25 s against a geared Ogre; HP set for ~45-90 s fights
   helix_lab: {hp:Comparator.hp, name:Comparator.name},
   patrol:           { hp:30000,    name:'SERPENT TITAN MK-VII' },   // a741 — re-armed (was 18k); Lv 5, below the Wildmother (Lv 10, 50k)
   cemetery:         { hp:90000,    name:'THE LICH KING' },   // a717 — rebuilt (was 64k)
@@ -1102,19 +1102,19 @@ const ZONE_BOSS_HP = {
   riftvale:         { hp:650000,   name:'THE RIFT SOVEREIGN' },   // a729 — rebuilt (was 400k)
   wyvernwastes:     { hp:1200000,  name:'CRYOTHAR' },   // a709 — rebuilt (was 500k)
   xumen:            { hp:1250000,  name:'THE XU SUPREME OVERLORD' },   // a714 — rebuilt (was 675k)
-  necropolis:       { hp:2800000,  name:'THE BONE COLOSSUS' },   // a732 — rebuilt (was 1.4M); matches the Curator and the Apex Pyramid at Lv 100
-  xumen_fortress:   { hp:2800000,  name:'THE APEX PYRAMID' },   // a707 — rebalanced (was 1.2M)
+  necropolis:       { hp:9500000,  name:'THE BONE COLOSSUS' },   // a732 — rebuilt (was 1.4M); matches the Curator and the Apex Pyramid at Lv 100
+  xumen_fortress:   { hp:18000000,  name:'THE APEX PYRAMID' },   // a707 — rebalanced (was 1.2M)
   void_citadel:     { hp:850000,   name:'XERATH, THE VOID KING' },   // a728 — rebuilt (was 800k)
-  neon_hollow:      { hp:2800000,  name:'THE CURATOR' },   // a708 — rebuilt (was 1.6M)
-  veiled_sanctuary: { hp:6000000,  name:'THE FINAL ABBOT' },   // a720 — rebuilt (was 4M)  // v92.41 · a614 — 110+ raid boss (was 850k)
+  neon_hollow:      { hp:19500000,  name:'THE CURATOR' },   // a708 — rebuilt (was 1.6M)
+  veiled_sanctuary: { hp:8000000,  name:'THE FINAL ABBOT' },   // a720 — rebuilt (was 4M)  // v92.41 · a614 — 110+ raid boss (was 850k)
   blooming_wilds:   { hp:50000,    name:'THE WILDMOTHER' },   // a715 — rebuilt (was 35k)
-  xeron:            { hp:4500000,  name:'OVERSEER ZERO' },    // v92.55 — the final boss, the king of HP
-  convergence:      { hp:2800000,  name:'THE DEPTH SENTINEL' },// a766 — HP audit: the Lv100 boss standard (Curator/Colossus/Apex 2.8M); depth adds +20% per level (CV_BOSS_DEPTH_MUL)
-  the_reach:        { hp:5000000,  name:'KEEPER OF THE END' }, // a219 — final boss of the final zone
-  lucidwilde:       { hp:4000000,  name:'THE PIXIELORD' },     // a727 — rebuilt (was 5M, level with the Keeper of the End)  // a297 — Lucidwilde uberzone apex
-  xulcan:           { hp:2200000,  name:'XU ZET-HORAK' },   // a730 — rebuilt (was 2M); Lv 90, between Lv 80 (~1.25M) and the Forge at Lv 95 (2.6M)      // a342 — Lv 90 apex, below Overseer Zero's 3M
+  xeron:            { hp:14000000,  name:'OVERSEER ZERO' },    // v92.55 — the final boss, the king of HP
+  convergence:      { hp:16800000,  name:'THE DEPTH SENTINEL' },// a766 — HP audit: the Lv100 boss standard (Curator/Colossus/Apex 2.8M); depth adds +20% per level (CV_BOSS_DEPTH_MUL)
+  the_reach:        { hp:8500000,  name:'KEEPER OF THE END' }, // a219 — final boss of the final zone
+  lucidwilde:       { hp:18500000,  name:'THE PIXIELORD' },     // a727 — rebuilt (was 5M, level with the Keeper of the End)  // a297 — Lucidwilde uberzone apex
+  xulcan:           { hp:15000000,  name:'XU ZET-HORAK' },   // a730 — rebuilt (was 2M); Lv 90, between Lv 80 (~1.25M) and the Forge at Lv 95 (2.6M)      // a342 — Lv 90 apex, below Overseer Zero's 3M
   aviacanyon:       { hp:150000,   name:'XUBERRY' },          // a733 — rebuilt (was 600k); Lv 30, between Vorrakh (Lv 25, 120k) and the Inferno Colossus (Lv 35, 160k)
-  forge:            { hp:2600000,  name:'THE FURNACE CORE' },   // a719 — rebuilt (was 1.5M)  // a361 — Lv 95 foundry titan (client-auth mobs, server-auth boss)
+  forge:            { hp:15000000,  name:'THE FURNACE CORE' },   // a719 — rebuilt (was 1.5M)  // a361 — Lv 95 foundry titan (client-auth mobs, server-auth boss)
 };
 // a766 — Convergence boss depth scaling: +20% HP per depth (D1 2.8M … D6 5.6M, under the Lv110 raid's 6M). Mobs keep their own +50%/depth.
 function CV_BOSS_DEPTH_MUL(d){ return 1.0 + 0.2 * (Math.max(1, Math.min(6, d || 1)) - 1); }
@@ -1138,11 +1138,11 @@ function CV_BOSS_DEPTH_MUL(d){ return 1.0 + 0.2 * (Math.max(1, Math.min(6, d || 
 const WORLD_BOSS_DEFS = [
   { id:'forge_tyrant',     name:'The Forge Tyrant',       zone:'citadel',      tx:120,tz:56, hp:160000, atk:160, atkCooldown:90,  aggroRange:22, color:0xff6020, lootTier:3 },
   { id:'ancient_wyrm',     name:'Eyexor',                 zone:'dragonlair',   tx:62, tz:64, leash:12, hp:950000, atk:513, atkCooldown:85,  aggroRange:22, color:0xaa44ff, lootTier:5 },
-  { id:'hollow_reaper',    name:'The Hollow Reaper',      zone:'necropolis',   tx:56, tz:120,hp:3500000, atk:1296, atkCooldown:90,  aggroRange:22, color:0x44ddff, lootTier:4 },
-  { id:'void_behemoth',    name:'The Void Behemoth',      zone:'neon_hollow',  tx:56, tz:120,hp:3600000, atk:1296, atkCooldown:95,  aggroRange:22, color:0xff00ff, lootTier:6 },
+  { id:'hollow_reaper',    name:'The Hollow Reaper',      zone:'necropolis',   tx:56, tz:120,hp:23000000, atk:1296, atkCooldown:90,  aggroRange:22, color:0x44ddff, lootTier:4 },
+  { id:'void_behemoth',    name:'The Void Behemoth',      zone:'neon_hollow',  tx:56, tz:120,hp:19500000, atk:1296, atkCooldown:95,  aggroRange:22, color:0xff00ff, lootTier:6 },
   { id:'abacus_of_flesh',  name:'The Abacus of Flesh',    zone:'void_citadel', tx:56, tz:120,hp:1100000, atk:593, atkCooldown:100, aggroRange:24, color:0xcc1810, lootTier:7 },
-  { id:'overseer_of_discord', name:'The Overseer of Discord', zone:'arena',    tx:120,tz:120,hp:4500000, atk:1400, atkCooldown:80,  aggroRange:26, color:0xffd84a, lootTier:8 },
-  { id:'electronoid',      name:'Electronoid',            zone:'forge',        tx:120,tz:150,hp:3400000, atk:1220, atkCooldown:85,  aggroRange:24, color:0x46b4ff, lootTier:9 },   // a486 — existed client-side (a411) but the server never learned it
+  { id:'overseer_of_discord', name:'The Overseer of Discord', zone:'arena',    tx:120,tz:120,hp:38000000, atk:1400, atkCooldown:80,  aggroRange:26, color:0xffd84a, lootTier:8 },
+  { id:'electronoid',      name:'Electronoid',            zone:'forge',        tx:120,tz:150,hp:34000000, atk:1220, atkCooldown:85,  aggroRange:24, color:0x46b4ff, lootTier:9 },   // a486 — existed client-side (a411) but the server never learned it
 ];
 // id -> def lookup
 const WORLD_BOSS_BY_ID = {};
