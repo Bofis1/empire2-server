@@ -5698,7 +5698,7 @@ function isTargetable(p){
   if (p && (p._arriving || (p._graceUntil && Date.now() < p._graceUntil))) return false;
   // a604 — a player off the edge of the map is inside an Apex Trial arena: nothing in the
   //   zone may chase, aggro on or attack them
-  const _edge = (p && p.zone === 'xua_preserve') ? 725 : 365;   // a922 — the preserve is 480 tiles across, twice any other zone
+  const _edge = (p && (p.zone === 'xua_preserve' || p.zone === 'xua_sprawl')) ? 725 : 365;   // a922 — the preserve is 480 tiles across, twice any other zone
   if (p && typeof p.x === 'number' && (p.x > _edge || p.z > _edge || p.x < -5 || p.z < -5)) return false;
   return !!p && !p.downed && !p.dead && !(typeof p.hp === 'number' && p.hp <= 0);
 }
@@ -12816,6 +12816,301 @@ const XrServer = (function(){
   return { Z, pre, respawn };
 })();
 // a922 EDEN PROTOCOL:END
+// a923 CRIMSON SPRAWL:BEGIN
+// a923 THE CRIMSON SPRAWL LAYOUT (Bofis): the undercity of Xua, a raid for four. Shared by the game and the server.
+//   480 x 480 tiles: a 12 x 12 weave of districts walled by rows of megastructures that a slow warp bends out of any
+//   grid, so the whole city is one maze with loops. Ten districts are four times the size of the rest: the grounds of
+//   the ten great machines and their masters, each far from the next. Factory floors of pipe walls make labyrinths
+//   inside some districts; towers, smokestacks, tanks and sludge pools break up the streets; six landmarks (the
+//   arrival pad in the south, a cargo port, a refinery, a relay, a skyport and the stackyard) stand among them.
+const XiLayout = (() => {
+  const N = 480, TILE = 1.5, CELL = 40, CN = 12, HW = 3, GW = 6;
+  const G = new Uint8Array(N*N);   // 0 open, 1 ridge, 2 tree or rock, 3 pond, 4 station works, 5 hedge
+  const at = (x, z) => z*N + x;
+  function rng(seed){ let s = seed >>> 0; return () => { s = (s*1664525 + 1013904223) >>> 0; return s/4294967296; }; }
+  const R = rng(77123);
+  function h2(ix, iz, s){ let n = Math.imul(ix, 374761393) ^ Math.imul(iz, 668265263) ^ Math.imul(s, 982451653); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0)/4294967296; }
+  function vn(x, z, s){ const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz, u = fx*fx*(3 - 2*fx), v = fz*fz*(3 - 2*fz), a = h2(ix, iz, s), b = h2(ix + 1, iz, s), c = h2(ix, iz + 1, s), d = h2(ix + 1, iz + 1, s); return a + (b - a)*u + (c - a)*v + (a - b - c + d)*u*v; }
+  const du = (x, z) => (vn(x/60, z/60, 31) - .5)*14, dv = (x, z) => (vn(x/60, z/60, 37) - .5)*14;   // the warp
+  const unwarp = (u, v) => ({ x:Math.round(u - du(u, v)), z:Math.round(v - dv(u, v)) });
+
+  // ── who lives where ────────────────────────────────────────────────────────────────────────────────────────────
+  const BIOMES = ['foundry', 'sludge', 'neon', 'hab', 'refinery', 'skyport', 'core'];
+  const TERR = [   // 2 x 2 districts: the grounds of the ten (cx, cz = top-left cell)
+    { type:'xi_b_smelter',  cx:1,  cz:8, biome:0 }, { type:'xi_b_sludge',   cx:5,  cz:8, biome:1 },
+    { type:'xi_b_neon',     cx:9,  cz:8, biome:2 }, { type:'xi_b_press',    cx:0,  cz:4, biome:4 },
+    { type:'xi_b_crane',    cx:10, cz:4, biome:5 }, { type:'xi_b_drill',    cx:4,  cz:5, biome:3 },
+    { type:'xi_b_swarm',    cx:7,  cz:4, biome:5 }, { type:'xi_b_reactor',  cx:2,  cz:1, biome:4 },
+    { type:'xi_b_enforcer', cx:6,  cz:1, biome:3 }, { type:'xi_b_chairman', cx:10, cz:0, biome:6 } ];
+  const STN = [ { kind:'arrival', cx:5, cz:11, w:2 }, { kind:'cargo', cx:3, cz:7 }, { kind:'refinery', cx:8, cz:6 }, { kind:'relay', cx:0, cz:1 }, { kind:'skyport', cx:9, cz:2 }, { kind:'stackyard', cx:11, cz:10 } ];
+  const SEEDS = [[80, 360, 0], [40, 280, 0], [120, 440, 0], [30, 430, 0], [240, 360, 1], [200, 450, 1], [300, 440, 1], [400, 360, 2], [450, 450, 2], [360, 300, 2],
+    [200, 240, 3], [120, 240, 3], [260, 290, 3], [280, 80, 3], [40, 200, 4], [80, 120, 4], [120, 70, 4], [440, 200, 5], [320, 200, 5], [200, 130, 5], [350, 120, 5], [440, 40, 6], [400, 100, 6], [460, 130, 6]];
+  function biome(x, z){ const u = x + (vn(x/30, z/30, 41) - .5)*26, v = z + (vn(x/30, z/30, 57) - .5)*26; let best = 0, bd = 1e9; for(const s of SEEDS){ const d = (u - s[0])**2 + (v - s[1])**2; if(d < bd){ bd = d; best = s[2]; } } return best; }
+
+  // ── the weave: which borders between glades are open ───────────────────────────────────────────────────────────
+  const kind = new Array(CN*CN).fill('wild'), par = new Int16Array(CN*CN); for(let i = 0; i < CN*CN; i++) par[i] = i;
+  const find = i => { while(par[i] !== i){ par[i] = par[par[i]]; i = par[i]; } return i; }, uni = (a, b) => { par[find(a)] = find(b); };
+  const BX = new Uint8Array(CN*(CN + 1)), BZ = new Uint8Array((CN + 1)*CN), GX = new Float32Array(CN*(CN + 1)), GZ = new Float32Array((CN + 1)*CN);   // 0 closed, 1 gap, 2 gone
+  const ci = (cx, cz) => cz*CN + cx;
+  function block(cx, cz, w, h, k){ for(let z = cz; z < cz + h; z++) for(let x = cx; x < cx + w; x++){ kind[ci(x, z)] = k; uni(ci(x, z), ci(cx, cz)); if(x > cx) BX[z*(CN + 1) + x] = 2; if(z > cz) BZ[z*CN + x] = 2; } }
+  TERR.forEach(t => block(t.cx, t.cz, 2, 2, 'terr')); STN.forEach(s => block(s.cx, s.cz, s.w || 1, 1, 'station'));
+  const edges = [];
+  for(let z = 0; z < CN; z++) for(let x = 0; x < CN; x++){ if(x > 0 && !BX[z*(CN + 1) + x]) edges.push([0, z*(CN + 1) + x, ci(x - 1, z), ci(x, z)]); if(z > 0 && !BZ[z*CN + x]) edges.push([1, z*CN + x, ci(x, z - 1), ci(x, z)]); }
+  for(let i = edges.length - 1; i > 0; i--){ const j = Math.floor(R()*(i + 1)), t = edges[i]; edges[i] = edges[j]; edges[j] = t; }
+  const open = e => { if(e[0]){ BZ[e[1]] = 1; GZ[e[1]] = 13 + R()*14; } else { BX[e[1]] = 1; GX[e[1]] = 13 + R()*14; } };
+  edges.forEach(e => { if(find(e[2]) !== find(e[3])){ uni(e[2], e[3]); open(e); e[4] = 1; } });
+  edges.forEach(e => { if(!e[4] && R() < .3){ open(e); e[4] = 1; } });
+  // every territory and station gets at least three ways in
+  [...TERR.map(t => [t.cx, t.cz, 2, 2]), ...STN.map(s => [s.cx, s.cz, s.w || 1, 1])].forEach(([cx, cz, w, h]) => {
+    const mine = edges.filter(e => { const a = [e[2] % CN, Math.floor(e[2]/CN)], b = [e[3] % CN, Math.floor(e[3]/CN)], ina = a[0] >= cx && a[0] < cx + w && a[1] >= cz && a[1] < cz + h, inb = b[0] >= cx && b[0] < cx + w && b[1] >= cz && b[1] < cz + h; return ina !== inb; });
+    let n = mine.filter(e => e[4]).length; mine.forEach(e => { if(n < 3 && !e[4]){ open(e); e[4] = 1; n++; } }); });
+  const vline = (i, cz, l) => { if(i <= 0 || i >= CN || cz < 0 || cz >= CN) return 1; const k = cz*(CN + 1) + i, st = BX[k]; return st === 2 ? 0 : st === 1 ? (Math.abs(l - GX[k]) < GW ? 0 : 1) : 1; };
+  const hline = (j, cx, l) => { if(j <= 0 || j >= CN || cx < 0 || cx >= CN) return 1; const k = j*CN + cx, st = BZ[k]; return st === 2 ? 0 : st === 1 ? (Math.abs(l - GZ[k]) < GW ? 0 : 1) : 1; };
+
+  // ── hedge labyrinths inside some glades ───────────────────────────────────────────────────────────────────────
+  const LAB0 = 7, LABS = 6.5, LABN = 4, labs = {};
+  (function(){ const cand = []; for(let i = 0; i < CN*CN; i++) if(kind[i] === 'wild') cand.push(i);
+    for(let i = cand.length - 1; i > 0; i--){ const j = Math.floor(R()*(i + 1)), t = cand[i]; cand[i] = cand[j]; cand[j] = t; }
+    const picked = []; for(const c of cand){ if(picked.length >= 9) break; const x = c % CN, z = Math.floor(c/CN); if(picked.some(p => Math.abs(p % CN - x) + Math.abs(Math.floor(p/CN) - z) < 3)) continue; picked.push(c); }
+    picked.forEach(c => { kind[c] = 'lab'; const vx = new Uint8Array((LABN + 1)*LABN).fill(1), hz = new Uint8Array((LABN + 1)*LABN).fill(1), p = new Int8Array(LABN*LABN).map((_, i) => i);
+      const f = i => { while(p[i] !== i) i = p[i]; return i; }, ed = [];
+      for(let z = 0; z < LABN; z++) for(let x = 0; x < LABN; x++){ if(x > 0) ed.push([0, z*(LABN + 1) + x, z*LABN + x - 1, z*LABN + x]); if(z > 0) ed.push([1, z*LABN + x, (z - 1)*LABN + x, z*LABN + x]); }
+      for(let i = ed.length - 1; i > 0; i--){ const j = Math.floor(R()*(i + 1)), t = ed[i]; ed[i] = ed[j]; ed[j] = t; }
+      ed.forEach(e => { if(f(e[2]) !== f(e[3])){ p[f(e[2])] = f(e[3]); (e[0] ? hz : vx)[e[1]] = 0; } else if(R() < .15) (e[0] ? hz : vx)[e[1]] = 0; });
+      const order = [0, 1, 2, 3]; for(let i = 3; i > 0; i--){ const j = Math.floor(R()*(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
+      order.slice(0, 2).forEach(s => { const k = Math.floor(R()*LABN); if(s === 0) vx[k*(LABN + 1)] = 0; else if(s === 1) vx[k*(LABN + 1) + LABN] = 0; else if(s === 2) hz[k] = 0; else hz[LABN*LABN + k] = 0; });
+      labs[c] = { vx, hz }; }); })();
+  function labAt(c, lu, lv){ const m = labs[c]; if(!m) return 0; const a = (lu - LAB0)/LABS, b = (lv - LAB0)/LABS, e = .15; if(a < -e || b < -e || a > LABN + e || b > LABN + e) return 0;
+    const ia = Math.round(a), ib = Math.round(b);
+    if(Math.abs(a - ia) < e){ const row = Math.min(LABN - 1, Math.max(0, Math.floor(b))); if(m.vx[row*(LABN + 1) + ia]) return 1; }
+    if(Math.abs(b - ib) < e){ const col = Math.min(LABN - 1, Math.max(0, Math.floor(a))); if(m.hz[ib*LABN + col]) return 1; }
+    return 0; }
+
+  // ── stamp the ground ──────────────────────────────────────────────────────────────────────────────────────────
+  for(let z = 0; z < N; z++) for(let x = 0; x < N; x++){
+    if(x < 6 || z < 6 || x >= N - 6 || z >= N - 6){ G[at(x, z)] = 1; continue; }
+    const u = x + du(x, z), v = z + dv(x, z), cu = Math.floor(u/CELL), cv = Math.floor(v/CELL);
+    if(cu < 0 || cv < 0 || cu >= CN || cv >= CN){ G[at(x, z)] = 1; continue; }
+    const lu = u - cu*CELL, lv = v - cv*CELL; let w = 0;
+    if(lu < HW) w = vline(cu, cv, lv); else if(lu >= CELL - HW) w = vline(cu + 1, cv, lv);
+    if(!w){ if(lv < HW) w = hline(cv, cu, lu); else if(lv >= CELL - HW) w = hline(cv + 1, cu, lu); }
+    if(w){ G[at(x, z)] = 1; continue; }
+    if(kind[ci(cu, cv)] === 'lab' && labAt(ci(cu, cv), lu, lv)) G[at(x, z)] = 5;
+  }
+  const cellAt = (x, z) => { const u = x + du(x, z), v = z + dv(x, z), cu = Math.max(0, Math.min(CN - 1, Math.floor(u/CELL))), cv = Math.max(0, Math.min(CN - 1, Math.floor(v/CELL))); return ci(cu, cv); };
+  const disc = (x0, z0, r, val) => { for(let z = Math.floor(z0 - r); z <= Math.ceil(z0 + r); z++) for(let x = Math.floor(x0 - r); x <= Math.ceil(x0 + r); x++){ if(x < 6 || z < 6 || x >= N - 6 || z >= N - 6) continue; if((x - x0)**2 + (z - z0)**2 <= r*r) G[at(x, z)] = val; } };
+
+  // stations: the arrival pad, and five works with a core building and four pylons
+  const stations = STN.map(s => { const c = unwarp((s.cx + (s.w || 1)/2)*CELL, (s.cz + .5)*CELL); return { kind:s.kind, x:c.x, z:c.z, cx:s.cx, cz:s.cz }; });
+  const ARR = stations[0], SPAWN = { x:ARR.x, z:ARR.z + 2 }, GATE = { x:ARR.x, z:ARR.z + 9 };
+  disc(SPAWN.x, SPAWN.z - 2, 13, 0);
+  stations.slice(1).forEach(s => { disc(s.x, s.z, 14, 0); disc(s.x, s.z, 4.2, 4); [[-9, -9], [9, -9], [-9, 9], [9, 9]].forEach(([a, b]) => disc(s.x + a, s.z + b, 1.2, 4)); });
+
+  // territories: the home, the ring it walks, and room to fight
+  const bosses = TERR.map(t => { const c = unwarp((t.cx + 1)*CELL, (t.cz + 1)*CELL); disc(c.x, c.z, 16, 0);
+    const path = []; for(let k = 0; k < 6; k++){ const a = k/6*Math.PI*2 + R(), p = { x:Math.round(c.x + Math.cos(a)*21), z:Math.round(c.z + Math.sin(a)*21) }; disc(p.x, p.z, 5, 0); path.push(p); }
+    return { type:t.type, x:c.x, z:c.z, biome:t.biome, path, r:34 }; });
+
+  // giant trees, rocks and ponds
+  const obst = [];
+  for(let cz = 0; cz < CN; cz++) for(let cx = 0; cx < CN; cx++){ const k = kind[ci(cx, cz)]; if(k === 'station' || k === 'lab') continue;
+    const n = k === 'terr' ? 2 : 3 + Math.floor(R()*3);
+    for(let i = 0; i < n; i++){ const p = unwarp(cx*CELL + 8 + R()*24, cz*CELL + 8 + R()*24), b = biome(p.x, p.z), pond = (b === 1 && R() < .5) || (b !== 6 && R() < .08), r = pond ? 3 + R()*3.5 : k === 'terr' ? 2.2 : 2.2 + R()*2.8, rk = R();
+      if(Math.hypot(p.x - SPAWN.x, p.z - SPAWN.z) < 18) continue; if(bosses.some(q => Math.hypot(p.x - q.x, p.z - q.z) < 9 || q.path.some(w => Math.hypot(p.x - w.x, p.z - w.z) < r + 5))) continue;
+      if(obst.some(o => Math.hypot(o.x - p.x, o.z - p.z) < o.r + r + 5)) continue;
+      let clear = true; for(let z = Math.floor(p.z - r - 3); z <= p.z + r + 3 && clear; z++) for(let x = Math.floor(p.x - r - 3); x <= p.x + r + 3; x++) if(x < 0 || z < 0 || x >= N || z >= N || G[at(x, z)]){ clear = false; break; }
+      if(!clear) continue; disc(p.x, p.z, r, pond ? 3 : 2); obst.push({ x:p.x, z:p.z, r, kind:pond ? 'pool' : rk < .55 ? 'tower' : rk < .8 ? 'stack' : 'tank', biome:b }); } }
+
+  function walk(tx, tz){ tx = Math.floor(tx); tz = Math.floor(tz); return tx >= 0 && tz >= 0 && tx < N && tz < N && !G[at(tx, tz)]; }
+  function walkW(x, z){ return walk(x/TILE, z/TILE); }
+  // anything open that cannot be reached from the pad is closed up
+  (function(){ const seen = new Uint8Array(N*N), q = [at(SPAWN.x, SPAWN.z)]; seen[q[0]] = 1; while(q.length){ const i = q.pop(), x = i % N; if(x > 0 && !G[i - 1] && !seen[i - 1]){ seen[i - 1] = 1; q.push(i - 1); } if(x < N - 1 && !G[i + 1] && !seen[i + 1]){ seen[i + 1] = 1; q.push(i + 1); } if(i >= N && !G[i - N] && !seen[i - N]){ seen[i - N] = 1; q.push(i - N); } if(i < N*N - N && !G[i + N] && !seen[i + N]){ seen[i + N] = 1; q.push(i + N); } }
+    for(let i = 0; i < N*N; i++) if(!G[i] && !seen[i]) G[i] = 1; })();
+
+  // ── who stands where ──────────────────────────────────────────────────────────────────────────────────────────
+  const WILD = [['xi_furnace_imp', 'xi_riveter', 'xi_loader'], ['xi_sludgeworm', 'xi_pipewraith', 'xi_scrapper'], ['xi_smoghound', 'xi_sludgeworm', 'xi_scrapper'], ['xi_smoghound', 'xi_riveter', 'xi_crusher'],
+    ['xi_pipewraith', 'xi_loader', 'xi_furnace_imp'], ['xi_loader', 'xi_crusher', 'xi_scrapper'], ['xi_riot', 'xi_sentry', 'xi_spark']];
+  const GUARD = ['xi_riot', 'xi_sentry', 'xi_gunship', 'xi_razorbot', 'xi_spark', 'xi_overseer', 'xi_netrunner'];
+  const SP = []; let gi = 0, wi = 0;
+  const put = (type, x, z, spread) => { x = Math.round(x); z = Math.round(z); for(let k = 0; k < 60; k++){ if(walk(x, z) && !SP.some(s => Math.hypot(s.tx - x, s.tz - z) < 14) && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 30 && !bosses.some(b => Math.hypot(b.x - x, b.z - z) < 44)){ SP.push({ tx:x, tz:z, type }); return true; } x += Math.round((R() - .5)*(spread || 10)); z += Math.round((R() - .5)*(spread || 10)); } return false; };
+  for(let cz = 0; cz < CN; cz++) for(let cx = 0; cx < CN; cx++){ const k = kind[ci(cx, cz)]; if(k === 'terr') continue; const c = unwarp((cx + .5)*CELL, (cz + .5)*CELL), b = biome(c.x, c.z);
+    if(k === 'station'){ if(cz === 11) continue; for(let i = 0; i < 3; i++){ const a = i/3*6.28 + cx; put(GUARD[gi++ % 7], c.x + Math.cos(a)*11, c.z + Math.sin(a)*11, 4); } continue; }
+    if(k === 'lab'){ put(['xi_crusher', 'xi_sentry', 'xi_riot'][gi++ % 3], c.x, c.z, 3); put(WILD[b][wi++ % 3], c.x - 15, c.z - 15, 5); continue; }
+    put(b === 6 ? GUARD[gi++ % 7] : WILD[b][wi++ % 3], c.x - 8 + R()*6, c.z - 8 + R()*6);
+    if(R() < .62) put(GUARD[gi++ % 7], c.x + 9 + R()*5, c.z + 9 + R()*5); }
+  bosses.forEach(b => SP.push({ tx:b.x, tz:b.z, type:b.type }));
+  const home = {}; bosses.forEach(b => home[b.type] = b);
+  return { N, TILE, CELL, CN, G, walk, walkW, biome, BIOMES, kind, cellAt, stations, bosses, home, obst, labs, SPAWN, GATE, spawns:SP, du, dv, unwarp };
+})();
+// a923 THE CRIMSON SPRAWL DATA (Bofis): every creature of the undercity, shared by the game and the server. Fifteen
+//   creatures (seven of the city's security, eight of its workers and vermin), each a fight with two skills, and ten
+//   roaming bosses with five skills each; the last two of a boss's skills only come out as it is worn down (p:2 below
+//   66% health, p:3 below 33%). Shapes and fields are the same as the Eden Protocol's (see xuar/r_data.js):
+//     self, spot (r, multi, scatter, leap, linger), line (reach, w, dash, through), fan (n, spread), cone (ang),
+//     ring (r0..r), slices (n), cross (n); dmg x attack; st/sd a status; push/pull.
+const XiNames = {
+  xi_riot:'Riot Enforcer', xi_sentry:'Sentry Walker', xi_gunship:'Patrol Gunship', xi_razorbot:'Razor Drone', xi_spark:'Tesla Strider', xi_overseer:'Shift Overseer', xi_netrunner:'Netrunner',
+  xi_riveter:'Riveter', xi_scrapper:'Scrapper', xi_smoghound:'Smoghound', xi_pipewraith:'Pipewraith', xi_loader:'Exo-Loader', xi_furnace_imp:'Slag Imp', xi_sludgeworm:'Sludgeworm', xi_crusher:'Compactor',
+  xi_b_smelter:'MOLTENGRAVE, THE FOUNDRY TITAN', xi_b_sludge:'GLUTTONIA, THE SLUDGE QUEEN', xi_b_neon:'VANTA VEX, THE NEON SIREN', xi_b_press:'THE PISTON BARON', xi_b_crane:'HOISTMAW, THE CARGO REAPER',
+  xi_b_drill:'AUGERGEIST, THE TUNNEL BORER', xi_b_swarm:'OCTAVE, THE DRONE QUEEN', xi_b_reactor:'KORONA-7, THE MELTDOWN', xi_b_enforcer:'ARBITER ZERO, THE LAW OF THE SPRAWL', xi_b_chairman:'THE CHAIRMAN, VOICE OF THE SPRAWL' };
+const XiStats = {   // hp, atk, spd, aggroRange (tiles), reward, expR, dmgReduction, py (hover height), boss — on par with the Eden Protocol
+  xi_riot:       { hp:28000000, atk:2550, spd:.055, aggroRange:13, reward:70000, expR:64000, dmgReduction:.40, py:0 },
+  xi_sentry:     { hp:30000000, atk:2600, spd:.035, aggroRange:16, reward:72000, expR:66000, dmgReduction:.45, py:0 },
+  xi_gunship:    { hp:19000000, atk:2500, spd:.08,  aggroRange:17, reward:64000, expR:60000, dmgReduction:.20, py:5.0 },
+  xi_razorbot:   { hp:17000000, atk:2450, spd:.095, aggroRange:15, reward:60000, expR:56000, dmgReduction:.15, py:1.6 },
+  xi_spark:      { hp:22000000, atk:2500, spd:.05,  aggroRange:15, reward:64000, expR:60000, dmgReduction:.30, py:0 },
+  xi_overseer:   { hp:21000000, atk:2400, spd:.06,  aggroRange:15, reward:64000, expR:60000, dmgReduction:.25, py:2.2 },
+  xi_netrunner:  { hp:19000000, atk:2600, spd:.07,  aggroRange:16, reward:62000, expR:58000, dmgReduction:.20, py:0 },
+  xi_riveter:    { hp:22000000, atk:2600, spd:.07,  aggroRange:13, reward:64000, expR:60000, dmgReduction:.30, py:0 },
+  xi_scrapper:   { hp:24000000, atk:2450, spd:.06,  aggroRange:12, reward:66000, expR:61000, dmgReduction:.35, py:0 },
+  xi_smoghound:  { hp:19000000, atk:2600, spd:.095, aggroRange:15, reward:62000, expR:58000, dmgReduction:.20, py:0 },
+  xi_pipewraith: { hp:20000000, atk:2500, spd:.06,  aggroRange:14, reward:62000, expR:58000, dmgReduction:.20, py:.8 },
+  xi_loader:     { hp:30000000, atk:2650, spd:.045, aggroRange:12, reward:72000, expR:66000, dmgReduction:.45, py:0 },
+  xi_furnace_imp:{ hp:21000000, atk:2550, spd:.07,  aggroRange:13, reward:62000, expR:58000, dmgReduction:.25, py:0 },
+  xi_sludgeworm: { hp:26000000, atk:2400, spd:.04,  aggroRange:12, reward:66000, expR:61000, dmgReduction:.30, py:0 },
+  xi_crusher:    { hp:32000000, atk:2650, spd:.04,  aggroRange:12, reward:74000, expR:68000, dmgReduction:.45, py:0 },
+  xi_b_smelter:  { hp:300000000, atk:3700, spd:.04,  aggroRange:17, reward:1500000, expR:1300000, dmgReduction:.45, py:0,   boss:1 },
+  xi_b_sludge:   { hp:260000000, atk:3400, spd:.035, aggroRange:17, reward:1300000, expR:1100000, dmgReduction:.30, py:0,   boss:1 },
+  xi_b_neon:     { hp:240000000, atk:3500, spd:.08,  aggroRange:18, reward:1300000, expR:1100000, dmgReduction:.30, py:1.2, boss:1 },
+  xi_b_press:    { hp:300000000, atk:3800, spd:.04,  aggroRange:17, reward:1500000, expR:1300000, dmgReduction:.45, py:0,   boss:1 },
+  xi_b_crane:    { hp:290000000, atk:3700, spd:.05,  aggroRange:18, reward:1500000, expR:1300000, dmgReduction:.40, py:0,   boss:1 },
+  xi_b_drill:    { hp:300000000, atk:3800, spd:.06,  aggroRange:17, reward:1600000, expR:1400000, dmgReduction:.35, py:0,   boss:1 },
+  xi_b_swarm:    { hp:280000000, atk:3900, spd:.06,  aggroRange:18, reward:1700000, expR:1500000, dmgReduction:.30, py:6.0, boss:1 },
+  xi_b_reactor:  { hp:320000000, atk:4000, spd:.03,  aggroRange:18, reward:1800000, expR:1600000, dmgReduction:.40, py:4.0, boss:1 },
+  xi_b_enforcer: { hp:340000000, atk:4100, spd:.05,  aggroRange:18, reward:1900000, expR:1700000, dmgReduction:.40, py:0,   boss:1 },
+  xi_b_chairman: { hp:400000000, atk:4300, spd:.04,  aggroRange:18, reward:2400000, expR:2000000, dmgReduction:.40, py:0,   boss:1 },
+};
+const XiSkills = {
+  // ── security ───────────────────────────────────────────────────────────────────────────────────────────────────
+  xi_riot:       [ { id:'riot_shield_charge', shape:'line', reach:14, w:1.6, wind:.8, cd:6, dmg:2.4, dash:1, push:6 },
+                   { id:'stun_baton',         shape:'cone', reach:7, ang:1.0, wind:.7, cd:5, dmg:2.2, st:'freeze', sd:40 } ],
+  xi_sentry:     [ { id:'suppression_fire',   shape:'fan',  reach:20, w:.5, n:7, spread:.12, wind:1.0, cd:5, dmg:1.7 },
+                   { id:'flak_mortar',        shape:'spot', reach:20, r:3.0, multi:3, scatter:6, wind:1.5, cd:9, dmg:2.4 } ],
+  xi_gunship:    [ { id:'strafing_run',       shape:'line', reach:24, w:2.0, wind:1.2, cd:7, dmg:2.4, through:1 },
+                   { id:'searchlight_lock',   shape:'spot', reach:20, r:3.4, wind:1.8, cd:10, dmg:3.0 } ],
+  xi_razorbot:   [ { id:'saw_dive',           shape:'line', reach:16, w:1.2, wind:.7, cd:5, dmg:2.4, dash:1 },
+                   { id:'blade_storm',        shape:'self', r:7, wind:1.0, cd:9, dmg:2.2 } ],
+  xi_spark:      [ { id:'arc_lash',           shape:'line', reach:16, w:1.1, wind:.8, cd:5, dmg:2.2, st:'freeze', sd:30 },
+                   { id:'capacitor_dump',     shape:'ring', reach:10, r0:3, r:10, wind:1.4, cd:10, dmg:2.6 } ],
+  xi_overseer:   [ { id:'shock_whip',         shape:'line', reach:14, w:1.0, wind:.8, cd:5, dmg:2.0, pull:6 },
+                   { id:'quota_alarm',        shape:'self', r:9, wind:1.3, cd:12, dmg:1.8, st:'slow', sd:150 } ],
+  xi_netrunner:  [ { id:'ice_spike',          shape:'fan',  reach:16, w:.6, n:3, spread:.25, wind:.8, cd:5, dmg:1.9 },
+                   { id:'neural_hack',        shape:'spot', reach:18, r:4.0, wind:1.4, cd:12, dmg:2.4, st:'slow', sd:180 } ],
+  // ── workers and vermin ─────────────────────────────────────────────────────────────────────────────────────────
+  xi_riveter:    [ { id:'rivet_burst',        shape:'fan',  reach:14, w:.5, n:5, spread:.2, wind:.8, cd:5, dmg:1.8 },
+                   { id:'arc_weld',           shape:'cone', reach:9, ang:.8, wind:1.0, cd:8, dmg:2.4, st:'burn', sd:150 } ],
+  xi_scrapper:   [ { id:'magnet_yank',        shape:'line', reach:16, w:1.2, wind:.9, cd:7, dmg:1.8, pull:7 },
+                   { id:'scrap_shower',       shape:'spot', reach:16, r:2.8, multi:4, scatter:6, wind:1.3, cd:9, dmg:2.0 } ],
+  xi_smoghound:  [ { id:'piston_pounce',      shape:'spot', reach:16, r:3.2, wind:.8, cd:6, dmg:2.6, leap:1 },
+                   { id:'exhaust_howl',       shape:'cone', reach:10, ang:.9, wind:1.0, cd:9, dmg:1.8, st:'poison', sd:180 } ],
+  xi_pipewraith: [ { id:'steam_vent',         shape:'spot', reach:16, r:3.0, multi:3, scatter:5, wind:1.2, cd:7, dmg:2.0, linger:3 },
+                   { id:'pressure_wail',      shape:'ring', reach:12, r0:4, r:12, wind:1.5, cd:11, dmg:2.4 } ],
+  xi_loader:     [ { id:'cargo_slam',         shape:'self', r:7, wind:1.2, cd:7, dmg:2.8, push:6 },
+                   { id:'forklift_charge',    shape:'line', reach:18, w:1.8, wind:1.0, cd:9, dmg:2.6, dash:1 } ],
+  xi_furnace_imp:[ { id:'slag_spit',          shape:'spot', reach:16, r:2.6, multi:3, scatter:5, wind:1.1, cd:6, dmg:1.8, st:'burn', sd:150, linger:4 },
+                   { id:'meltdown_hop',       shape:'spot', reach:14, r:4.0, wind:1.2, cd:9, dmg:2.6, leap:1 } ],
+  xi_sludgeworm: [ { id:'sludge_geyser',      shape:'self', r:8, wind:1.3, cd:8, dmg:1.6, st:'poison', sd:240, linger:4 },
+                   { id:'burrow_lunge',       shape:'spot', reach:14, r:3.6, wind:1.3, cd:9, dmg:2.8, leap:1 } ],
+  xi_crusher:    [ { id:'compactor_jaws',     shape:'cone', reach:8, ang:1.2, wind:.9, cd:5, dmg:2.8, pull:3 },
+                   { id:'trash_cannon',       shape:'line', reach:20, w:2.2, wind:1.3, cd:9, dmg:2.6, push:7 } ],
+  // ── the ten ────────────────────────────────────────────────────────────────────────────────────────────────────
+  xi_b_smelter:  [ { id:'crucible_pour',      shape:'cone', reach:16, ang:.9, wind:1.3, cd:7, dmg:2.8, st:'burn', sd:180 },
+                   { id:'ingot_barrage',      shape:'spot', reach:26, r:3.4, multi:5, scatter:10, wind:1.6, cd:9, dmg:2.6 },
+                   { id:'bellows_blast',      shape:'self', r:12, wind:1.3, cd:8, dmg:2.4, push:9 },
+                   { id:'slag_river',         shape:'cross', reach:28, w:1.8, n:4, wind:1.7, cd:13, dmg:3.0, st:'burn', sd:120, p:2 },
+                   { id:'blast_furnace',      shape:'ring', reach:20, r0:6, r:24, wind:2.4, cd:20, dmg:3.8, p:3 } ],
+  xi_b_sludge:   [ { id:'bile_spray',         shape:'fan',  reach:22, w:1.1, n:5, spread:.26, wind:1.1, cd:6, dmg:1.9, st:'poison', sd:240 },
+                   { id:'sludge_tide',        shape:'ring', reach:16, r0:5, r:18, wind:1.6, cd:10, dmg:2.6 },
+                   { id:'toxic_bloom',        shape:'spot', reach:24, r:3.2, multi:6, scatter:10, wind:1.8, cd:10, dmg:2.2, linger:5 },
+                   { id:'drain_swallow',      shape:'spot', reach:24, r:6, wind:1.5, cd:13, dmg:2.6, pull:6, st:'slow', sd:150, p:2 },
+                   { id:'overflow',           shape:'slices', reach:20, r:24, n:8, wind:2.2, cd:18, dmg:3.4, p:3 } ],
+  xi_b_neon:     [ { id:'sonic_hook',         shape:'line', reach:24, w:1.6, wind:.9, cd:6, dmg:2.2, pull:7 },
+                   { id:'bass_drop',          shape:'self', r:12, wind:1.3, cd:8, dmg:2.6, st:'freeze', sd:30 },
+                   { id:'hologram_chorus',    shape:'spot', reach:24, r:3.5, multi:4, scatter:8, wind:1.6, cd:12, dmg:2.4 },
+                   { id:'laser_show',         shape:'cross', reach:28, w:1.3, n:6, wind:1.6, cd:12, dmg:2.8, p:2 },
+                   { id:'encore',             shape:'slices', reach:18, r:22, n:10, wind:2.0, cd:16, dmg:3.2, p:3 } ],
+  xi_b_press:    [ { id:'hammer_drop',        shape:'spot', reach:22, r:5, wind:1.4, cd:7, dmg:3.0, leap:1 },
+                   { id:'piston_punch',       shape:'line', reach:26, w:2.4, wind:1.1, cd:7, dmg:2.8, push:9 },
+                   { id:'stamp_line',         shape:'fan',  reach:28, w:2.0, n:3, spread:.45, wind:1.4, cd:9, dmg:2.6 },
+                   { id:'hydraulic_quake',    shape:'ring', reach:16, r0:7, r:18, wind:1.6, cd:12, dmg:3.0, st:'freeze', sd:40, p:2 },
+                   { id:'full_press',         shape:'slices', reach:20, r:24, n:6, wind:2.2, cd:18, dmg:3.8, p:3 } ],
+  xi_b_crane:    [ { id:'magnet_grab',        shape:'line', reach:28, w:2.0, wind:1.1, cd:7, dmg:2.2, pull:8 },
+                   { id:'container_drop',     shape:'spot', reach:28, r:4.5, multi:3, scatter:10, wind:1.8, cd:9, dmg:3.0 },
+                   { id:'cable_sweep',        shape:'cone', reach:18, ang:1.3, wind:1.1, cd:6, dmg:2.4, push:7 },
+                   { id:'hook_chain',         shape:'cross', reach:30, w:1.5, n:4, wind:1.6, cd:12, dmg:3.0, p:2 },
+                   { id:'cargo_avalanche',    shape:'spot', reach:30, r:3.4, multi:10, scatter:16, wind:2.4, cd:20, dmg:3.0, p:3 } ],
+  xi_b_drill:    [ { id:'auger_strike',       shape:'spot', reach:28, r:5.5, wind:1.5, cd:8, dmg:3.0, leap:1 },
+                   { id:'drill_spin',         shape:'self', r:11, wind:1.2, cd:8, dmg:2.8, push:8 },
+                   { id:'rubble_spray',       shape:'fan',  reach:24, w:1.0, n:7, spread:.18, wind:1.0, cd:6, dmg:1.9 },
+                   { id:'fault_line',         shape:'line', reach:36, w:2.6, wind:1.6, cd:12, dmg:3.4, through:1, p:2 },
+                   { id:'cave_in',            shape:'spot', reach:30, r:3.2, multi:9, scatter:15, wind:2.2, cd:18, dmg:3.2, p:3 } ],
+  xi_b_swarm:    [ { id:'drone_volley',       shape:'fan',  reach:26, w:.8, n:9, spread:.15, wind:1.0, cd:6, dmg:1.9 },
+                   { id:'kamikaze_wing',      shape:'spot', reach:28, r:2.8, multi:6, scatter:10, wind:1.6, cd:10, dmg:2.4 },
+                   { id:'carrier_beam',       shape:'line', reach:34, w:3.0, wind:1.4, cd:9, dmg:3.0, through:1 },
+                   { id:'swarm_net',          shape:'ring', reach:18, r0:7, r:20, wind:1.6, cd:12, dmg:2.8, st:'slow', sd:150, p:2 },
+                   { id:'hive_rain',          shape:'slices', reach:22, r:26, n:12, wind:2.2, cd:18, dmg:3.4, p:3 } ],
+  xi_b_reactor:  [ { id:'gamma_lance',        shape:'line', reach:36, w:2.6, wind:1.4, cd:7, dmg:3.2, through:1 },
+                   { id:'coolant_burst',      shape:'self', r:12, wind:1.3, cd:9, dmg:2.4, st:'freeze', sd:50 },
+                   { id:'fallout',            shape:'spot', reach:28, r:3.4, multi:7, scatter:13, wind:2.0, cd:11, dmg:2.4, st:'poison', sd:240, linger:5 },
+                   { id:'containment_breach', shape:'ring', reach:20, r0:8, r:24, wind:1.8, cd:13, dmg:3.2, p:2 },
+                   { id:'meltdown',           shape:'slices', reach:24, r:28, n:8, wind:2.6, cd:20, dmg:4.0, p:3 } ],
+  xi_b_enforcer: [ { id:'riot_cannon',        shape:'line', reach:34, w:2.4, wind:1.3, cd:7, dmg:3.2, push:8, through:1 },
+                   { id:'cuff_field',         shape:'spot', reach:26, r:5, wind:1.5, cd:9, dmg:2.6, st:'freeze', sd:70 },
+                   { id:'siren_sweep',        shape:'cone', reach:20, ang:1.1, wind:1.2, cd:7, dmg:2.6, st:'slow', sd:120 },
+                   { id:'airstrike_call',     shape:'spot', reach:30, r:3.2, multi:7, scatter:12, wind:2.0, cd:13, dmg:2.8, p:2 },
+                   { id:'martial_law',        shape:'cross', reach:32, w:2.0, n:8, wind:2.2, cd:18, dmg:3.8, p:3 } ],
+  xi_b_chairman: [ { id:'hostile_takeover',   shape:'spot', reach:26, r:5, wind:1.5, cd:9, dmg:2.8, pull:5 },
+                   { id:'golden_parachute',   shape:'spot', reach:30, r:3.0, multi:6, scatter:10, wind:1.7, cd:10, dmg:2.4 },
+                   { id:'market_crash',       shape:'line', reach:40, w:2.6, wind:1.5, cd:7, dmg:3.4, through:1 },
+                   { id:'dividend_storm',     shape:'fan',  reach:30, w:.9, n:9, spread:.16, wind:1.1, cd:8, dmg:2.2, st:'burn', sd:150, p:2 },
+                   { id:'liquidation',        shape:'slices', reach:26, r:30, n:6, wind:2.6, cd:20, dmg:4.2, p:3 } ],
+};
+const XiRules = {
+  phase(type, hpFrac){ return hpFrac <= .33 ? 3 : hpFrac <= .66 ? 2 : 1; },
+  fits(a, d){ return a.shape === 'self' ? d <= a.r*.8 : a.shape === 'ring' ? d <= a.r*.9 : d <= (a.reach || 0) - .3; },
+  pick(type, d, hpFrac, cd, t){ const list = XiSkills[type]; if(!list) return -1; const ph = XiStats[type].boss ? XiRules.phase(type, hpFrac) : 1; let best = -1;
+    for(let i = 0; i < list.length; i++){ const a = list[i]; if((a.p || 1) > ph || (cd[a.id] || 0) > t || !XiRules.fits(a, d)) continue; best = i; }
+    return best; },
+  prime(type, cd, t){ const list = XiSkills[type] || []; list.forEach((a, i) => { if(i) cd[a.id] = t + a.cd*(.3 + .15*i); }); cd._init = 1; },
+};
+// a923 THE CRIMSON SPRAWL on the server: the undercity's plan and its twenty-five creatures come from i_layout.js and
+//   i_data.js above. The server keeps their health and walks them; it also picks every cast and tells the whole zone
+//   (sv_xi), so a party sees the same warning in the same place, and it walks the ten bosses round their territories,
+//   sends one home (healed) if it is dragged out, and holds a caster still through its wind-up.
+const XiServer = (function(){
+  for(const t in XiStats){ const s = XiStats[t]; ENEMY_STATS[t] = { hp:s.hp, atk:s.atk, spd:s.spd, aggroRange:s.aggroRange, reward:s.reward, expR:s.expR, dmgReduction:s.dmgReduction }; }
+  const Z = 'xua_sprawl', L = XiLayout, T = L.TILE;
+  ZONE_SPAWNS[Z] = L.spawns.map(s => ({ type:s.type, tx:s.tx, tz:s.tz }));
+  ZONE_SCALE[Z] = 1.0;
+  function clip(x, z, tx, tz){ const n = Math.ceil(Math.hypot(tx - x, tz - z)/.6); for(let i = 1; i <= n; i++){ const px = x + (tx - x)*i/n, pz = z + (tz - z)*i/n; if(!L.walkW(px, pz)) return [x + (tx - x)*(i - 1)/n, z + (tz - z)*(i - 1)/n]; } return [tx, tz]; }
+  function roam(e, changed){ const h = L.home[e.type]; if(!h) return; if(e._xrW == null) e._xrW = 0; const p = h.path[e._xrW], dx = p.x*T - e.x, dz = p.z*T - e.z, d = Math.hypot(dx, dz);
+    if(d < 2){ e._xrRest = (e._xrRest || 0) + 1; if(e._xrRest > 30){ e._xrRest = 0; e._xrW = (e._xrW + 1) % h.path.length; } return; }
+    const sp = XiStats[e.type].spd*60*.45*.1, nx = e.x + dx/d*sp, nz = e.z + dz/d*sp; if(L.walkW(nx, nz)){ e.x = nx; e.z = nz; changed.push(e); } else e._xrW = (e._xrW + 1) % h.path.length; }
+  // called for every live creature of the preserve, once the server knows who is nearest; true = nothing else this tick
+  function pre(game, zoneName, e, np, nd, changed){
+    const st = XiStats[e.type]; if(!st) return false;
+    if(!e.aggroed){ e._xrCast = null; if(st.boss){ roam(e, changed); if(e.hp < e.maxHp){ e.hp = Math.min(e.maxHp, e.hp + Math.ceil(e.maxHp*.004)); changed.push(e); } } return false; }
+    const far = Math.hypot(e.x - e.spawnX, e.z - e.spawnZ);
+    if(st.boss ? (far > 66 || nd > 60) : (nd > 48 && !e._tgt)){   // dragged out of its ground, or everyone ran: it goes home
+      e.aggroed = false; e._tgt = null; e._xrCast = null; e._xcd = null; e.x = e.spawnX; e.z = e.spawnZ;
+      if(st.boss){ e.hp = e.maxHp; broadcastToZone(game.id, zoneName, { type:'sv_xi', zone:zoneName, op:'home', eid:e.id }); }
+      changed.push(e); return true; }
+    const now = Date.now()/1000, c = e._xrCast;
+    if(c){ if(--c.ticks <= 0){ e._xrCast = null; if(c.mx != null){ e.x = c.mx; e.z = c.mz; changed.push(e); } e._xnext = now + (st.boss ? 1.4 : .9); } return true; }
+    if((e._xnext || 0) > now || !np) return false;
+    const cd = e._xcd || (e._xcd = {}); if(!cd._init) XiRules.prime(e.type, cd, now);
+    const k = XiRules.pick(e.type, nd, e.hp/(e.maxHp || 1), cd, now); if(k < 0) return false;
+    const a = XiSkills[e.type][k], yaw = Math.atan2(np.x - e.x, np.z - e.z); cd[a.id] = now + a.cd; let mx = null, mz = null;
+    if(a.dash){ const q = clip(e.x, e.z, e.x + Math.sin(yaw)*a.reach, e.z + Math.cos(yaw)*a.reach), len = Math.hypot(q[0] - e.x, q[1] - e.z), back = Math.min(len, 1.5); mx = q[0] - Math.sin(yaw)*back; mz = q[1] - Math.cos(yaw)*back; }
+    if(a.leap && L.walkW(np.x, np.z)){ mx = np.x; mz = np.z; }
+    e._xrCast = { ticks:Math.ceil(a.wind*10), mx, mz };
+    broadcastToZone(game.id, zoneName, { type:'sv_xi', zone:zoneName, eid:e.id, k, x:+e.x.toFixed(2), z:+e.z.toFixed(2), tx:+np.x.toFixed(2), tz:+np.z.toFixed(2), s:(Math.random()*4294967295) >>> 0 });
+    return true;
+  }
+  const respawn = type => { const s = XiStats[type]; return s ? (s.boss ? 18000 : 6000) : 0; };   // ticks at 10 Hz: a boss is gone for 30 minutes, a creature for 10
+  return { Z, pre, respawn };
+})();
+// a923 CRIMSON SPRAWL:END
 function tickZoneBoss(game, zoneName, zone) {
   if(zoneName==='helix_lab') return ComparatorServer.tick(game,zone);
   const cfg = ZBOSS_SERVER[zoneName];
@@ -13144,6 +13439,7 @@ function _spreadWalkFn(zoneName, zone){
     case 'fungal': return _fgWalkable; case 'the_reach': return _reWalkable; case 'forge': return _foWalkable;
     case 'dragonlair': return _dlWalkable; case 'veiled_sanctuary': return _vsWalkable; case 'caves_of_despair': return _cdWalkable;
     case 'xulcan': return _xuWalkable; case 'wyvernwastes': return _wwWalkable; case 'neon_hollow': return _nhWalkable;
+    case 'xua_sprawl': return XiLayout.walkW;   // a923
     case 'xua_preserve': return XrLayout.walkW;   // a922
     case 'xua_command': return XcLayout.walkW;   // a921
     case 'xua': return XuaLayout.walkW;   // a917
@@ -13919,7 +14215,7 @@ function _mpMarkMult(e){
 }
 function _mpccWalkOk(zoneName, zone){
   const w = _spreadWalkFn(zoneName, zone);
-  const _lim = zoneName === 'xua_preserve' ? 719.5 : 359.5;   // a922 — the preserve's far edge
+  const _lim = (zoneName === 'xua_preserve' || zoneName === 'xua_sprawl') ? 719.5 : 359.5;   // a922 — the preserve's far edge
   return (x, z) => { if (!(x > 0.5 && z > 0.5 && x < _lim && z < _lim)) return false; try { return !w || w(x, z); } catch (_) { return true; } };
 }
 // move e by (dx, dz) in steps of at most 0.5u, sliding along a wall, stopping where it cannot go
@@ -14077,7 +14373,7 @@ function tickGame(game) {
       // Always tick respawns
       if (!e.active) {
         e.respawnTimer++;
-        if (e.respawnTimer >= (XrServer.respawn(e.type) || RESPAWN_TICKS)) {   // a922 — the preserve's creatures stay dead longer
+        if (e.respawnTimer >= (XrServer.respawn(e.type) || XiServer.respawn(e.type) || RESPAWN_TICKS)) {   // a922 — the preserve's creatures stay dead longer
           e.active = true; e.hp = e.maxHp;
           e.x = e.spawnX; e.z = e.spawnZ;
           e.respawnTimer = 0; e.aggroed = false; e._tgt = null;   // a597
@@ -14192,6 +14488,7 @@ function tickGame(game) {
         e.x = e.spawnX; e.z = e.spawnZ; e._rv0x = e.x; e._rv0z = e.z; changed.push(e);
         return;
       }
+      if (zoneName === 'xua_sprawl' && XiServer.pre(game, zoneName, e, nearestPlayer, nearestDist, changed)) return;   // a923 the Sprawl: casts for the whole zone, roaming bosses, the leash
       if (zoneName === 'xua_preserve' && XrServer.pre(game, zoneName, e, nearestPlayer, nearestDist, changed)) return;   // a922 — the preserve: casts for the whole zone, roaming bosses, the leash
       if (!e.aggroed) return;
       e._spT = nearestPlayer; e._spN = game._spN || 0;   // a692 — crowd spread: who this mob is after, this tick
@@ -14225,6 +14522,7 @@ function tickGame(game) {
         else if (zoneName === 'xulcan') { if (_xuWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xuWalkable(nx, e.z)) e.x = nx; else if (_xuWalkable(e.x, nz)) e.z = nz; }   // a664 — the golden towers, the outpost walls
         else if (zoneName === 'wyvernwastes') { if (_wwWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_wwWalkable(nx, e.z)) e.x = nx; else if (_wwWalkable(e.x, nz)) e.z = nz; }   // a663 — the ranges, crevasses, nest rims and crags
         else if (zoneName === 'neon_hollow') { if (_nhWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_nhWalkable(nx, e.z)) e.x = nx; else if (_nhWalkable(e.x, nz)) e.z = nz; }   // a661 — the city's buildings, wall and monorail pylons
+        else if (zoneName === 'xua_sprawl') { if (XiLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XiLayout.walkW(nx, e.z)) e.x = nx; else if (XiLayout.walkW(e.x, nz)) e.z = nz; }   // a923 the Sprawl's megastructures
         else if (zoneName === 'xua_preserve') { if (XrLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XrLayout.walkW(nx, e.z)) e.x = nx; else if (XrLayout.walkW(e.x, nz)) e.z = nz; }   // a922 — the preserve's ridges
         else if (zoneName === 'xua_command') { if (XcLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XcLayout.walkW(nx, e.z)) e.x = nx; else if (XcLayout.walkW(e.x, nz)) e.z = nz; }   // a921 — the fortress walls
         else if (zoneName === 'xua') { if (XuaLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XuaLayout.walkW(nx, e.z)) e.x = nx; else if (XuaLayout.walkW(e.x, nz)) e.z = nz; }   // a917 — Xua's towers and maze
