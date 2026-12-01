@@ -5698,7 +5698,8 @@ function isTargetable(p){
   if (p && (p._arriving || (p._graceUntil && Date.now() < p._graceUntil))) return false;
   // a604 — a player off the edge of the map is inside an Apex Trial arena: nothing in the
   //   zone may chase, aggro on or attack them
-  if (p && typeof p.x === 'number' && (p.x > 365 || p.z > 365 || p.x < -5 || p.z < -5)) return false;
+  const _edge = (p && p.zone === 'xua_preserve') ? 725 : 365;   // a922 — the preserve is 480 tiles across, twice any other zone
+  if (p && typeof p.x === 'number' && (p.x > _edge || p.z > _edge || p.x < -5 || p.z < -5)) return false;
   return !!p && !p.downed && !p.dead && !(typeof p.hp === 'number' && p.hp <= 0);
 }
 function getTargetablePlayersInZone(gameId, zone){
@@ -12512,6 +12513,309 @@ const XcStats = {   // a921 — level 150: hp, atk, spd, aggroRange, reward, exp
   ZBOSS_SERVER.xua_command = { x:XcLayout.ARENA.x*XcLayout.TILE, z:XcLayout.ARENA.z*XcLayout.TILE, spd:[0, 0, 0, 0], dmg:[0, 1, 2, 3], phases:[0.66, 0.33], acd:[0, 20, 20, 20], tele:0, move:'hold' };
 })();
 // a921 XUA COMMAND:END
+// a922 EDEN PROTOCOL:BEGIN
+// a922 THE EDEN PROTOCOL LAYOUT (Bofis): the Xu's sealed wildlife preserve, a raid for four. Shared by the game and
+//   the server. 480 x 480 tiles, the largest zone there is: a 12 x 12 weave of glades cut by living ridges (root walls,
+//   crystal reefs, cliffs) that a slow warp bends out of any grid, so the whole preserve is one great maze with loops.
+//   Ten glades are four times the size of the rest: the territories of the ten great beasts and machines, each far
+//   from the next. Hedge labyrinths sit inside some glades, ponds and giant trees break up the open ground, and six
+//   ranger stations (the arrival pad in the south, and five more) are the only built things in it.
+const XrLayout = (() => {
+  const N = 480, TILE = 1.5, CELL = 40, CN = 12, HW = 3, GW = 6;
+  const G = new Uint8Array(N*N);   // 0 open, 1 ridge, 2 tree or rock, 3 pond, 4 station works, 5 hedge
+  const at = (x, z) => z*N + x;
+  function rng(seed){ let s = seed >>> 0; return () => { s = (s*1664525 + 1013904223) >>> 0; return s/4294967296; }; }
+  const R = rng(92201);
+  function h2(ix, iz, s){ let n = Math.imul(ix, 374761393) ^ Math.imul(iz, 668265263) ^ Math.imul(s, 982451653); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0)/4294967296; }
+  function vn(x, z, s){ const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz, u = fx*fx*(3 - 2*fx), v = fz*fz*(3 - 2*fz), a = h2(ix, iz, s), b = h2(ix + 1, iz, s), c = h2(ix, iz + 1, s), d = h2(ix + 1, iz + 1, s); return a + (b - a)*u + (c - a)*v + (a - b - c + d)*u*v; }
+  const du = (x, z) => (vn(x/60, z/60, 11) - .5)*16, dv = (x, z) => (vn(x/60, z/60, 23) - .5)*16;   // the warp
+  const unwarp = (u, v) => ({ x:Math.round(u - du(u, v)), z:Math.round(v - dv(u, v)) });
+
+  // ── who lives where ────────────────────────────────────────────────────────────────────────────────────────────
+  const BIOMES = ['glow', 'fen', 'bloom', 'deep', 'crystal', 'sky', 'core'];
+  const TERR = [   // 2 x 2 glades: the territories (cx, cz = top-left cell)
+    { type:'xr_b_stalker',   cx:5,  cz:7, biome:0 }, { type:'xr_b_jelly',     cx:2,  cz:9, biome:1 },
+    { type:'xr_b_bloom',     cx:8,  cz:9, biome:2 }, { type:'xr_b_titan',     cx:0,  cz:6, biome:3 },
+    { type:'xr_b_shell',     cx:10, cz:6, biome:4 }, { type:'xr_b_coil',      cx:2,  cz:3, biome:3 },
+    { type:'xr_b_roc',       cx:7,  cz:4, biome:5 }, { type:'xr_b_gardener',  cx:0,  cz:0, biome:4 },
+    { type:'xr_b_leviathan', cx:5,  cz:0, biome:5 }, { type:'xr_b_warden',    cx:10, cz:1, biome:6 } ];
+  const STN = [ { kind:'arrival', cx:5, cz:11, w:2 }, { kind:'aviary', cx:3, cz:6 }, { kind:'hatchery', cx:9, cz:3 }, { kind:'relay', cx:4, cz:2 }, { kind:'containment', cx:11, cz:10 }, { kind:'biolab', cx:8, cz:7 } ];
+  const SEEDS = [[240, 330, 0], [240, 450, 0], [190, 250, 0], [110, 400, 1], [40, 460, 1], [170, 460, 1], [360, 400, 2], [440, 450, 2], [330, 470, 2], [50, 280, 3], [120, 160, 3], [40, 200, 3],
+    [440, 280, 4], [40, 40, 4], [120, 60, 4], [400, 330, 4], [320, 200, 5], [240, 50, 5], [330, 90, 5], [250, 150, 5], [440, 80, 6], [400, 140, 6]];
+  function biome(x, z){ const u = x + (vn(x/30, z/30, 41) - .5)*26, v = z + (vn(x/30, z/30, 57) - .5)*26; let best = 0, bd = 1e9; for(const s of SEEDS){ const d = (u - s[0])**2 + (v - s[1])**2; if(d < bd){ bd = d; best = s[2]; } } return best; }
+
+  // ── the weave: which borders between glades are open ───────────────────────────────────────────────────────────
+  const kind = new Array(CN*CN).fill('wild'), par = new Int16Array(CN*CN); for(let i = 0; i < CN*CN; i++) par[i] = i;
+  const find = i => { while(par[i] !== i){ par[i] = par[par[i]]; i = par[i]; } return i; }, uni = (a, b) => { par[find(a)] = find(b); };
+  const BX = new Uint8Array(CN*(CN + 1)), BZ = new Uint8Array((CN + 1)*CN), GX = new Float32Array(CN*(CN + 1)), GZ = new Float32Array((CN + 1)*CN);   // 0 closed, 1 gap, 2 gone
+  const ci = (cx, cz) => cz*CN + cx;
+  function block(cx, cz, w, h, k){ for(let z = cz; z < cz + h; z++) for(let x = cx; x < cx + w; x++){ kind[ci(x, z)] = k; uni(ci(x, z), ci(cx, cz)); if(x > cx) BX[z*(CN + 1) + x] = 2; if(z > cz) BZ[z*CN + x] = 2; } }
+  TERR.forEach(t => block(t.cx, t.cz, 2, 2, 'terr')); STN.forEach(s => block(s.cx, s.cz, s.w || 1, 1, 'station'));
+  const edges = [];
+  for(let z = 0; z < CN; z++) for(let x = 0; x < CN; x++){ if(x > 0 && !BX[z*(CN + 1) + x]) edges.push([0, z*(CN + 1) + x, ci(x - 1, z), ci(x, z)]); if(z > 0 && !BZ[z*CN + x]) edges.push([1, z*CN + x, ci(x, z - 1), ci(x, z)]); }
+  for(let i = edges.length - 1; i > 0; i--){ const j = Math.floor(R()*(i + 1)), t = edges[i]; edges[i] = edges[j]; edges[j] = t; }
+  const open = e => { if(e[0]){ BZ[e[1]] = 1; GZ[e[1]] = 13 + R()*14; } else { BX[e[1]] = 1; GX[e[1]] = 13 + R()*14; } };
+  edges.forEach(e => { if(find(e[2]) !== find(e[3])){ uni(e[2], e[3]); open(e); e[4] = 1; } });
+  edges.forEach(e => { if(!e[4] && R() < .3){ open(e); e[4] = 1; } });
+  // every territory and station gets at least three ways in
+  [...TERR.map(t => [t.cx, t.cz, 2, 2]), ...STN.map(s => [s.cx, s.cz, s.w || 1, 1])].forEach(([cx, cz, w, h]) => {
+    const mine = edges.filter(e => { const a = [e[2] % CN, Math.floor(e[2]/CN)], b = [e[3] % CN, Math.floor(e[3]/CN)], ina = a[0] >= cx && a[0] < cx + w && a[1] >= cz && a[1] < cz + h, inb = b[0] >= cx && b[0] < cx + w && b[1] >= cz && b[1] < cz + h; return ina !== inb; });
+    let n = mine.filter(e => e[4]).length; mine.forEach(e => { if(n < 3 && !e[4]){ open(e); e[4] = 1; n++; } }); });
+  const vline = (i, cz, l) => { if(i <= 0 || i >= CN || cz < 0 || cz >= CN) return 1; const k = cz*(CN + 1) + i, st = BX[k]; return st === 2 ? 0 : st === 1 ? (Math.abs(l - GX[k]) < GW ? 0 : 1) : 1; };
+  const hline = (j, cx, l) => { if(j <= 0 || j >= CN || cx < 0 || cx >= CN) return 1; const k = j*CN + cx, st = BZ[k]; return st === 2 ? 0 : st === 1 ? (Math.abs(l - GZ[k]) < GW ? 0 : 1) : 1; };
+
+  // ── hedge labyrinths inside some glades ───────────────────────────────────────────────────────────────────────
+  const LAB0 = 7, LABS = 6.5, LABN = 4, labs = {};
+  (function(){ const cand = []; for(let i = 0; i < CN*CN; i++) if(kind[i] === 'wild') cand.push(i);
+    for(let i = cand.length - 1; i > 0; i--){ const j = Math.floor(R()*(i + 1)), t = cand[i]; cand[i] = cand[j]; cand[j] = t; }
+    const picked = []; for(const c of cand){ if(picked.length >= 9) break; const x = c % CN, z = Math.floor(c/CN); if(picked.some(p => Math.abs(p % CN - x) + Math.abs(Math.floor(p/CN) - z) < 3)) continue; picked.push(c); }
+    picked.forEach(c => { kind[c] = 'lab'; const vx = new Uint8Array((LABN + 1)*LABN).fill(1), hz = new Uint8Array((LABN + 1)*LABN).fill(1), p = new Int8Array(LABN*LABN).map((_, i) => i);
+      const f = i => { while(p[i] !== i) i = p[i]; return i; }, ed = [];
+      for(let z = 0; z < LABN; z++) for(let x = 0; x < LABN; x++){ if(x > 0) ed.push([0, z*(LABN + 1) + x, z*LABN + x - 1, z*LABN + x]); if(z > 0) ed.push([1, z*LABN + x, (z - 1)*LABN + x, z*LABN + x]); }
+      for(let i = ed.length - 1; i > 0; i--){ const j = Math.floor(R()*(i + 1)), t = ed[i]; ed[i] = ed[j]; ed[j] = t; }
+      ed.forEach(e => { if(f(e[2]) !== f(e[3])){ p[f(e[2])] = f(e[3]); (e[0] ? hz : vx)[e[1]] = 0; } else if(R() < .15) (e[0] ? hz : vx)[e[1]] = 0; });
+      const order = [0, 1, 2, 3]; for(let i = 3; i > 0; i--){ const j = Math.floor(R()*(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
+      order.slice(0, 2).forEach(s => { const k = Math.floor(R()*LABN); if(s === 0) vx[k*(LABN + 1)] = 0; else if(s === 1) vx[k*(LABN + 1) + LABN] = 0; else if(s === 2) hz[k] = 0; else hz[LABN*LABN + k] = 0; });
+      labs[c] = { vx, hz }; }); })();
+  function labAt(c, lu, lv){ const m = labs[c]; if(!m) return 0; const a = (lu - LAB0)/LABS, b = (lv - LAB0)/LABS, e = .15; if(a < -e || b < -e || a > LABN + e || b > LABN + e) return 0;
+    const ia = Math.round(a), ib = Math.round(b);
+    if(Math.abs(a - ia) < e){ const row = Math.min(LABN - 1, Math.max(0, Math.floor(b))); if(m.vx[row*(LABN + 1) + ia]) return 1; }
+    if(Math.abs(b - ib) < e){ const col = Math.min(LABN - 1, Math.max(0, Math.floor(a))); if(m.hz[ib*LABN + col]) return 1; }
+    return 0; }
+
+  // ── stamp the ground ──────────────────────────────────────────────────────────────────────────────────────────
+  for(let z = 0; z < N; z++) for(let x = 0; x < N; x++){
+    if(x < 6 || z < 6 || x >= N - 6 || z >= N - 6){ G[at(x, z)] = 1; continue; }
+    const u = x + du(x, z), v = z + dv(x, z), cu = Math.floor(u/CELL), cv = Math.floor(v/CELL);
+    if(cu < 0 || cv < 0 || cu >= CN || cv >= CN){ G[at(x, z)] = 1; continue; }
+    const lu = u - cu*CELL, lv = v - cv*CELL; let w = 0;
+    if(lu < HW) w = vline(cu, cv, lv); else if(lu >= CELL - HW) w = vline(cu + 1, cv, lv);
+    if(!w){ if(lv < HW) w = hline(cv, cu, lu); else if(lv >= CELL - HW) w = hline(cv + 1, cu, lu); }
+    if(w){ G[at(x, z)] = 1; continue; }
+    if(kind[ci(cu, cv)] === 'lab' && labAt(ci(cu, cv), lu, lv)) G[at(x, z)] = 5;
+  }
+  const cellAt = (x, z) => { const u = x + du(x, z), v = z + dv(x, z), cu = Math.max(0, Math.min(CN - 1, Math.floor(u/CELL))), cv = Math.max(0, Math.min(CN - 1, Math.floor(v/CELL))); return ci(cu, cv); };
+  const disc = (x0, z0, r, val) => { for(let z = Math.floor(z0 - r); z <= Math.ceil(z0 + r); z++) for(let x = Math.floor(x0 - r); x <= Math.ceil(x0 + r); x++){ if(x < 6 || z < 6 || x >= N - 6 || z >= N - 6) continue; if((x - x0)**2 + (z - z0)**2 <= r*r) G[at(x, z)] = val; } };
+
+  // stations: the arrival pad, and five works with a core building and four pylons
+  const stations = STN.map(s => { const c = unwarp((s.cx + (s.w || 1)/2)*CELL, (s.cz + .5)*CELL); return { kind:s.kind, x:c.x, z:c.z, cx:s.cx, cz:s.cz }; });
+  const ARR = stations[0], SPAWN = { x:ARR.x, z:ARR.z + 2 }, GATE = { x:ARR.x, z:ARR.z + 9 };
+  disc(SPAWN.x, SPAWN.z - 2, 13, 0);
+  stations.slice(1).forEach(s => { disc(s.x, s.z, 14, 0); disc(s.x, s.z, 4.2, 4); [[-9, -9], [9, -9], [-9, 9], [9, 9]].forEach(([a, b]) => disc(s.x + a, s.z + b, 1.2, 4)); });
+
+  // territories: the home, the ring it walks, and room to fight
+  const bosses = TERR.map(t => { const c = unwarp((t.cx + 1)*CELL, (t.cz + 1)*CELL); disc(c.x, c.z, 16, 0);
+    const path = []; for(let k = 0; k < 6; k++){ const a = k/6*Math.PI*2 + R(), p = { x:Math.round(c.x + Math.cos(a)*21), z:Math.round(c.z + Math.sin(a)*21) }; disc(p.x, p.z, 5, 0); path.push(p); }
+    return { type:t.type, x:c.x, z:c.z, biome:t.biome, path, r:34 }; });
+
+  // giant trees, rocks and ponds
+  const obst = [];
+  for(let cz = 0; cz < CN; cz++) for(let cx = 0; cx < CN; cx++){ const k = kind[ci(cx, cz)]; if(k === 'station' || k === 'lab') continue;
+    const n = k === 'terr' ? 2 : 3 + Math.floor(R()*4);
+    for(let i = 0; i < n; i++){ const p = unwarp(cx*CELL + 8 + R()*24, cz*CELL + 8 + R()*24), b = biome(p.x, p.z), pond = (b === 1 && R() < .5) || (b !== 6 && R() < .1), r = pond ? 3 + R()*3.5 : k === 'terr' ? 1.6 : 1.3 + R()*1.5, rk = R();
+      if(Math.hypot(p.x - SPAWN.x, p.z - SPAWN.z) < 18) continue; if(bosses.some(q => Math.hypot(p.x - q.x, p.z - q.z) < 9 || q.path.some(w => Math.hypot(p.x - w.x, p.z - w.z) < r + 5))) continue;
+      if(obst.some(o => Math.hypot(o.x - p.x, o.z - p.z) < o.r + r + 5)) continue;
+      let clear = true; for(let z = Math.floor(p.z - r - 3); z <= p.z + r + 3 && clear; z++) for(let x = Math.floor(p.x - r - 3); x <= p.x + r + 3; x++) if(x < 0 || z < 0 || x >= N || z >= N || G[at(x, z)]){ clear = false; break; }
+      if(!clear) continue; disc(p.x, p.z, r, pond ? 3 : 2); obst.push({ x:p.x, z:p.z, r, kind:pond ? 'pond' : rk < .72 ? 'tree' : 'rock', biome:b }); } }
+
+  function walk(tx, tz){ tx = Math.floor(tx); tz = Math.floor(tz); return tx >= 0 && tz >= 0 && tx < N && tz < N && !G[at(tx, tz)]; }
+  function walkW(x, z){ return walk(x/TILE, z/TILE); }
+  // anything open that cannot be reached from the pad is closed up
+  (function(){ const seen = new Uint8Array(N*N), q = [at(SPAWN.x, SPAWN.z)]; seen[q[0]] = 1; while(q.length){ const i = q.pop(), x = i % N; if(x > 0 && !G[i - 1] && !seen[i - 1]){ seen[i - 1] = 1; q.push(i - 1); } if(x < N - 1 && !G[i + 1] && !seen[i + 1]){ seen[i + 1] = 1; q.push(i + 1); } if(i >= N && !G[i - N] && !seen[i - N]){ seen[i - N] = 1; q.push(i - N); } if(i < N*N - N && !G[i + N] && !seen[i + N]){ seen[i + N] = 1; q.push(i + N); } }
+    for(let i = 0; i < N*N; i++) if(!G[i] && !seen[i]) G[i] = 1; })();
+
+  // ── who stands where ──────────────────────────────────────────────────────────────────────────────────────────
+  const WILD = [['xr_nighthound', 'xr_lumenhart', 'xr_lantern'], ['xr_skimmer', 'xr_sporeback', 'xr_vinelurker'], ['xr_vinelurker', 'xr_lumenhart', 'xr_lantern'], ['xr_thornback', 'xr_nighthound', 'xr_sporeback'],
+    ['xr_gemshell', 'xr_thornback', 'xr_lantern'], ['xr_skimmer', 'xr_lumenhart', 'xr_gemshell'], ['xr_gemshell', 'xr_nighthound', 'xr_thornback']];
+  const GUARD = ['xr_sentinel', 'xr_seeker', 'xr_shepherd', 'xr_pruner', 'xr_bulwark', 'xr_skywatch', 'xr_tranq'];
+  const SP = []; let gi = 0, wi = 0;
+  const put = (type, x, z, spread) => { x = Math.round(x); z = Math.round(z); for(let k = 0; k < 60; k++){ if(walk(x, z) && !SP.some(s => Math.hypot(s.tx - x, s.tz - z) < 14) && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 30 && !bosses.some(b => Math.hypot(b.x - x, b.z - z) < 44)){ SP.push({ tx:x, tz:z, type }); return true; } x += Math.round((R() - .5)*(spread || 10)); z += Math.round((R() - .5)*(spread || 10)); } return false; };
+  for(let cz = 0; cz < CN; cz++) for(let cx = 0; cx < CN; cx++){ const k = kind[ci(cx, cz)]; if(k === 'terr') continue; const c = unwarp((cx + .5)*CELL, (cz + .5)*CELL), b = biome(c.x, c.z);
+    if(k === 'station'){ if(cz === 11) continue; for(let i = 0; i < 3; i++){ const a = i/3*6.28 + cx; put(GUARD[gi++ % 7], c.x + Math.cos(a)*11, c.z + Math.sin(a)*11, 4); } continue; }
+    if(k === 'lab'){ put(['xr_bulwark', 'xr_sentinel', 'xr_pruner'][gi++ % 3], c.x, c.z, 3); put(WILD[b][wi++ % 3], c.x - 15, c.z - 15, 5); continue; }
+    put(b === 6 ? GUARD[gi++ % 7] : WILD[b][wi++ % 3], c.x - 8 + R()*6, c.z - 8 + R()*6);
+    if(R() < .62) put(GUARD[gi++ % 7], c.x + 9 + R()*5, c.z + 9 + R()*5); }
+  bosses.forEach(b => SP.push({ tx:b.x, tz:b.z, type:b.type }));
+  const home = {}; bosses.forEach(b => home[b.type] = b);
+  return { N, TILE, CELL, CN, G, walk, walkW, biome, BIOMES, kind, cellAt, stations, bosses, home, obst, labs, SPAWN, GATE, spawns:SP, du, dv, unwarp };
+})();
+// a922 THE EDEN PROTOCOL DATA (Bofis): every creature of the preserve, shared by the game and the server. Fifteen
+//   creatures (seven robot guardians, eight protected animals), each a fight of its own with two skills, and ten roaming
+//   bosses with five skills each; the last two of a boss's skills only come out as it is worn down (p:2 below 66%
+//   health, p:3 below 33%). A skill is a shape on the ground that fills during its wind-up and strikes when it ends:
+//     self   a circle round the caster (r)                 spot   circles on the target (r, multi, scatter)
+//     line   a lane from the caster (reach, w)             fan    n lanes spread from the caster (reach, w, n, spread)
+//     cone   a wedge in front (reach, ang = half angle)    ring   a band r0..r round the caster: stand close, or far
+//     slices every other slice of a wheel of n (r)         cross  n lanes like a star (reach, w, n)
+//   dmg multiplies the creature's attack. st/sd: a status and its frames (freeze, burn, poison, slow). linger: the
+//   ground stays dangerous for that many seconds. push/pull: you are thrown or dragged that far. dash: the caster runs
+//   the lane. leap: it lands on the first spot. through: the lane passes walls.
+const XrNames = {
+  xr_sentinel:'Warden Sentinel', xr_seeker:'Seeker Drone', xr_shepherd:'Shepherd Unit', xr_pruner:'Pruner', xr_bulwark:'Bulwark Roller', xr_skywatch:'Skywatch Kite', xr_tranq:'Tranq Tripod',
+  xr_lumenhart:'Lumenhart', xr_sporeback:'Sporeback', xr_skimmer:'Fen Skimmer', xr_thornback:'Thornback', xr_lantern:'Lantern Beetle', xr_vinelurker:'Vine Lurker', xr_nighthound:'Nighthound', xr_gemshell:'Gemshell',
+  xr_b_stalker:'NYXARA, THE PRISM STALKER', xr_b_jelly:'THALUMAE, THE TIDE MOTHER', xr_b_bloom:'SYLVARIS, THE BLOOM QUEEN', xr_b_titan:'GORVATH, THE THUNDERHIDE', xr_b_shell:"KRAG'THUL, THE LIVING MOUNTAIN",
+  xr_b_coil:'OPHIDRAX, THE DEEP COIL', xr_b_roc:'ZEPHYRAX, THE STORMWING', xr_b_gardener:'ARBOR-9, THE GARDENER', xr_b_leviathan:'VEYLORA, THE SKY LEVIATHAN', xr_b_warden:'WARDEN PRIME, KEEPER OF THE PROTOCOL' };
+const XrStats = {   // hp, atk, spd, aggroRange (tiles), reward, expR, dmgReduction, py (hover height), boss
+  xr_sentinel:  { hp:26000000, atk:2500, spd:.05,  aggroRange:13, reward:70000, expR:64000, dmgReduction:.40, py:0 },
+  xr_seeker:    { hp:18000000, atk:2400, spd:.085, aggroRange:16, reward:62000, expR:58000, dmgReduction:.20, py:3.0 },
+  xr_shepherd:  { hp:21000000, atk:2350, spd:.06,  aggroRange:14, reward:64000, expR:60000, dmgReduction:.25, py:.6 },
+  xr_pruner:    { hp:22000000, atk:2650, spd:.075, aggroRange:13, reward:66000, expR:61000, dmgReduction:.30, py:0 },
+  xr_bulwark:   { hp:32000000, atk:2600, spd:.045, aggroRange:13, reward:76000, expR:70000, dmgReduction:.45, py:0 },
+  xr_skywatch:  { hp:19000000, atk:2500, spd:.08,  aggroRange:17, reward:64000, expR:60000, dmgReduction:.20, py:5.0 },
+  xr_tranq:     { hp:20000000, atk:2300, spd:.04,  aggroRange:17, reward:62000, expR:58000, dmgReduction:.30, py:0 },
+  xr_lumenhart: { hp:20000000, atk:2500, spd:.085, aggroRange:13, reward:62000, expR:58000, dmgReduction:.20, py:0 },
+  xr_sporeback: { hp:28000000, atk:2400, spd:.04,  aggroRange:12, reward:68000, expR:63000, dmgReduction:.35, py:0 },
+  xr_skimmer:   { hp:17000000, atk:2450, spd:.09,  aggroRange:15, reward:60000, expR:56000, dmgReduction:.15, py:2.5 },
+  xr_thornback: { hp:29000000, atk:2650, spd:.045, aggroRange:12, reward:70000, expR:65000, dmgReduction:.40, py:0 },
+  xr_lantern:   { hp:23000000, atk:2400, spd:.05,  aggroRange:13, reward:64000, expR:60000, dmgReduction:.35, py:0 },
+  xr_vinelurker:{ hp:22000000, atk:2550, spd:.035, aggroRange:12, reward:64000, expR:60000, dmgReduction:.25, py:0 },
+  xr_nighthound:{ hp:19000000, atk:2600, spd:.095, aggroRange:15, reward:62000, expR:58000, dmgReduction:.20, py:0 },
+  xr_gemshell:  { hp:30000000, atk:2550, spd:.04,  aggroRange:12, reward:72000, expR:66000, dmgReduction:.45, py:0 },
+  xr_b_stalker:   { hp:240000000,  atk:3300, spd:.085, aggroRange:17, reward:1200000, expR:1000000, dmgReduction:.30, py:0,   boss:1 },
+  xr_b_jelly:     { hp:260000000,  atk:3400, spd:.04,  aggroRange:17, reward:1300000, expR:1100000, dmgReduction:.30, py:4.5, boss:1 },
+  xr_b_bloom:     { hp:280000000,  atk:3500, spd:.03,  aggroRange:17, reward:1400000, expR:1200000, dmgReduction:.35, py:0,   boss:1 },
+  xr_b_titan:     { hp:300000000,  atk:3700, spd:.05,  aggroRange:17, reward:1500000, expR:1300000, dmgReduction:.40, py:0,   boss:1 },
+  xr_b_shell:     { hp:300000000,  atk:3700, spd:.03,  aggroRange:17, reward:1600000, expR:1400000, dmgReduction:.45, py:0,   boss:1 },
+  xr_b_coil:      { hp:300000000,  atk:3800, spd:.06,  aggroRange:17, reward:1600000, expR:1400000, dmgReduction:.35, py:0,   boss:1 },
+  xr_b_roc:       { hp:290000000,  atk:3900, spd:.08,  aggroRange:18, reward:1700000, expR:1500000, dmgReduction:.30, py:5.0, boss:1 },
+  xr_b_gardener:  { hp:330000000,  atk:4000, spd:.045, aggroRange:17, reward:1800000, expR:1600000, dmgReduction:.40, py:0,   boss:1 },
+  xr_b_leviathan: { hp:340000000, atk:4100, spd:.04,  aggroRange:18, reward:1900000, expR:1700000, dmgReduction:.40, py:6.0, boss:1 },
+  xr_b_warden:    { hp:400000000, atk:4300, spd:.05,  aggroRange:18, reward:2400000, expR:2000000, dmgReduction:.40, py:0,   boss:1 },
+};
+const XrSkills = {
+  // ── the guardians ──────────────────────────────────────────────────────────────────────────────────────────────
+  xr_sentinel:  [ { id:'shield_bash',   shape:'cone', reach:8,  ang:1.0, wind:.8,  cd:5,  dmg:2.0, push:5 },
+                  { id:'stun_lance',    shape:'line', reach:16, w:1.0, wind:.9,  cd:8,  dmg:2.4, st:'freeze', sd:40 } ],
+  xr_seeker:    [ { id:'scan_lock',     shape:'spot', reach:18, r:3.0, wind:1.3, cd:6,  dmg:2.2 },
+                  { id:'laser_sweep',   shape:'fan',  reach:16, w:.5, n:5, spread:.2, wind:1.0, cd:9, dmg:1.8 } ],
+  xr_shepherd:  [ { id:'energy_lasso',  shape:'line', reach:18, w:1.1, wind:.9,  cd:7,  dmg:1.8, pull:8 },
+                  { id:'herd_pulse',    shape:'self', r:8, wind:1.2, cd:10, dmg:2.4, push:7 } ],
+  xr_pruner:    [ { id:'blade_whirl',   shape:'self', r:6, wind:.9, cd:5, dmg:2.4 },
+                  { id:'shear_dash',    shape:'line', reach:14, w:1.4, wind:.7, cd:8, dmg:2.6, dash:1 } ],
+  xr_bulwark:   [ { id:'roll_out',      shape:'line', reach:22, w:1.8, wind:1.1, cd:7, dmg:2.8, dash:1, push:6 },
+                  { id:'shock_dome',    shape:'self', r:9, wind:1.4, cd:11, dmg:2.6, st:'freeze', sd:40 } ],
+  xr_skywatch:  [ { id:'bomb_run',      shape:'line', reach:22, w:2.0, wind:1.3, cd:7, dmg:2.4, through:1 },
+                  { id:'flare_drop',    shape:'spot', reach:18, r:2.6, multi:3, scatter:6, wind:1.4, cd:10, dmg:2.0, st:'burn', sd:150 } ],
+  xr_tranq:     [ { id:'tranq_darts',   shape:'fan',  reach:20, w:.5, n:3, spread:.22, wind:.8, cd:5, dmg:1.6, st:'slow', sd:150 },
+                  { id:'sleep_gas',     shape:'spot', reach:16, r:4.5, wind:1.5, cd:11, dmg:1.6, st:'freeze', sd:60, linger:4 } ],
+  // ── the protected ──────────────────────────────────────────────────────────────────────────────────────────────
+  xr_lumenhart: [ { id:'antler_charge', shape:'line', reach:18, w:1.4, wind:.9, cd:6, dmg:2.6, dash:1 },
+                  { id:'glow_burst',    shape:'self', r:8, wind:1.2, cd:10, dmg:2.2 } ],
+  xr_sporeback: [ { id:'spore_cloud',   shape:'self', r:8, wind:1.3, cd:8, dmg:1.6, st:'poison', sd:240, linger:4 },
+                  { id:'puffball_lob',  shape:'spot', reach:16, r:2.8, multi:3, scatter:5, wind:1.3, cd:7, dmg:2.0 } ],
+  xr_skimmer:   [ { id:'tail_sting',    shape:'line', reach:14, w:1.0, wind:.7, cd:5, dmg:2.2, st:'poison', sd:180 },
+                  { id:'static_dive',   shape:'spot', reach:16, r:3.5, wind:1.2, cd:9, dmg:2.6, leap:1 } ],
+  xr_thornback: [ { id:'quill_burst',   shape:'slices', reach:9, r:10, n:8, wind:1.2, cd:9, dmg:2.4 },
+                  { id:'tail_club',     shape:'cone', reach:8, ang:1.2, wind:.8, cd:5, dmg:2.6, push:5 } ],
+  xr_lantern:   [ { id:'lantern_flash', shape:'cone', reach:12, ang:.9, wind:1.0, cd:7, dmg:2.0, st:'burn', sd:120 },
+                  { id:'ember_trail',   shape:'spot', reach:14, r:2.2, multi:4, scatter:5, wind:1.2, cd:9, dmg:1.6, linger:5 } ],
+  xr_vinelurker:[ { id:'root_snare',    shape:'spot', reach:16, r:3.2, wind:1.1, cd:7, dmg:1.8, st:'freeze', sd:60 },
+                  { id:'thorn_whip',    shape:'line', reach:14, w:1.2, wind:.8, cd:5, dmg:2.4, pull:5 } ],
+  xr_nighthound:[ { id:'pack_lunge',    shape:'line', reach:14, w:1.2, wind:.6, cd:5, dmg:2.4, dash:1 },
+                  { id:'howl',          shape:'self', r:9, wind:1.3, cd:12, dmg:1.8, st:'slow', sd:150 } ],
+  xr_gemshell:  [ { id:'crystal_spray', shape:'fan',  reach:14, w:.6, n:5, spread:.24, wind:.9, cd:6, dmg:1.9 },
+                  { id:'burrow_snap',   shape:'spot', reach:14, r:3.6, wind:1.3, cd:9, dmg:2.8, leap:1 } ],
+  // ── the ten ────────────────────────────────────────────────────────────────────────────────────────────────────
+  xr_b_stalker: [ { id:'prism_pounce',  shape:'spot', reach:22, r:4.5, wind:1.0, cd:7, dmg:2.6, leap:1 },
+                  { id:'quill_fan',     shape:'fan',  reach:20, w:.7, n:9, spread:.14, wind:.9, cd:6, dmg:1.8, st:'poison', sd:180 },
+                  { id:'mirror_hunt',   shape:'spot', reach:24, r:3.5, multi:4, scatter:8, wind:1.6, cd:14, dmg:2.4 },
+                  { id:'shadow_chain',  shape:'line', reach:26, w:1.6, wind:.7, cd:9, dmg:2.2, dash:1, p:2 },
+                  { id:'prism_roar',    shape:'slices', reach:18, r:22, n:8, wind:1.8, cd:16, dmg:3.2, p:3 } ],
+  xr_b_jelly:   [ { id:'tendril_curtain', shape:'fan', reach:24, w:1.3, n:5, spread:.28, wind:1.3, cd:7, dmg:2.0, st:'freeze', sd:40 },
+                  { id:'shock_pulse',   shape:'ring', reach:18, r0:6, r:20, wind:1.6, cd:10, dmg:2.8 },
+                  { id:'drift_mines',   shape:'spot', reach:24, r:3.0, multi:7, scatter:12, wind:2.2, cd:12, dmg:2.2 },
+                  { id:'tidal_lift',    shape:'spot', reach:26, r:6, wind:1.4, cd:13, dmg:2.4, pull:5, st:'slow', sd:150, p:2 },
+                  { id:'storm_canopy',  shape:'self', r:15, wind:2.4, cd:20, dmg:3.6, p:3 } ],
+  xr_b_bloom:   [ { id:'vine_grasp',    shape:'line', reach:26, w:1.8, wind:1.0, cd:6, dmg:2.0, st:'freeze', sd:50, pull:6 },
+                  { id:'pollen_burst',  shape:'self', r:12, wind:1.5, cd:10, dmg:2.2, st:'poison', sd:240 },
+                  { id:'seed_barrage',  shape:'spot', reach:24, r:3.2, multi:6, scatter:10, wind:1.8, cd:9, dmg:2.4, linger:4 },
+                  { id:'petal_storm',   shape:'slices', reach:16, r:20, n:6, wind:1.7, cd:14, dmg:3.0, p:2 },
+                  { id:'bloom_nova',    shape:'ring', reach:20, r0:5, r:24, wind:2.6, cd:22, dmg:4.0, p:3 } ],
+  xr_b_titan:   [ { id:'thunder_charge', shape:'line', reach:34, w:3.0, wind:1.4, cd:8, dmg:3.2, dash:1, push:8 },
+                  { id:'quake_stomp',   shape:'self', r:13, wind:1.3, cd:7, dmg:2.6, st:'freeze', sd:30 },
+                  { id:'horn_sweep',    shape:'cone', reach:14, ang:1.1, wind:.9, cd:5, dmg:2.4, push:6 },
+                  { id:'fissure',       shape:'cross', reach:28, w:1.8, n:4, wind:1.6, cd:12, dmg:3.0, p:2 },
+                  { id:'stampede',      shape:'fan',  reach:34, w:2.2, n:5, spread:.32, wind:2.0, cd:18, dmg:3.4, p:3 } ],
+  xr_b_shell:   [ { id:'crystal_mortar', shape:'spot', reach:28, r:3.6, multi:5, scatter:11, wind:1.9, cd:8, dmg:2.6 },
+                  { id:'shell_spin',    shape:'self', r:11, wind:1.2, cd:9, dmg:2.8, push:9 },
+                  { id:'tremor_lines',  shape:'fan',  reach:30, w:2.0, n:3, spread:.5, wind:1.4, cd:8, dmg:2.6 },
+                  { id:'prism_beam',    shape:'line', reach:36, w:2.2, wind:1.8, cd:13, dmg:3.6, through:1, p:2 },
+                  { id:'geyser_field',  shape:'spot', reach:30, r:3.0, multi:10, scatter:16, wind:2.4, cd:20, dmg:3.0, p:3 } ],
+  xr_b_coil:    [ { id:'burrow_strike', shape:'spot', reach:28, r:5.5, wind:1.5, cd:8, dmg:3.0, leap:1 },
+                  { id:'venom_spit',    shape:'spot', reach:24, r:3.4, multi:3, scatter:6, wind:1.1, cd:6, dmg:1.8, st:'poison', sd:300, linger:5 },
+                  { id:'tail_whip',     shape:'cone', reach:15, ang:1.4, wind:.8, cd:5, dmg:2.4, push:7 },
+                  { id:'constrict',     shape:'ring', reach:14, r0:7, r:13, wind:1.6, cd:12, dmg:3.0, st:'freeze', sd:60, p:2 },
+                  { id:'frill_storm',   shape:'slices', reach:20, r:24, n:10, wind:2.0, cd:18, dmg:3.4, p:3 } ],
+  xr_b_roc:     [ { id:'feather_storm', shape:'fan',  reach:26, w:.9, n:7, spread:.2, wind:1.0, cd:6, dmg:1.9 },
+                  { id:'dive_bomb',     shape:'spot', reach:30, r:6, wind:1.6, cd:9, dmg:3.2, leap:1 },
+                  { id:'gale_tunnel',   shape:'line', reach:34, w:3.2, wind:1.2, cd:10, dmg:1.6, push:12, through:1 },
+                  { id:'chain_lightning', shape:'spot', reach:26, r:2.8, multi:5, scatter:9, wind:1.3, cd:9, dmg:2.6, st:'freeze', sd:30, p:2 },
+                  { id:'cyclone_trio',  shape:'spot', reach:28, r:4.5, multi:3, scatter:10, wind:2.0, cd:18, dmg:2.2, linger:6, pull:3, p:3 } ],
+  xr_b_gardener:[ { id:'buzzsaw_sweep', shape:'cone', reach:15, ang:1.3, wind:1.0, cd:5, dmg:2.6 },
+                  { id:'seed_turrets',  shape:'spot', reach:26, r:2.6, multi:4, scatter:12, wind:1.4, cd:12, dmg:1.6, linger:6 },
+                  { id:'pesticide_fog', shape:'self', r:14, wind:1.6, cd:11, dmg:1.8, st:'poison', sd:300, linger:5 },
+                  { id:'pruning_grid',  shape:'cross', reach:30, w:1.4, n:8, wind:1.7, cd:13, dmg:3.0, p:2 },
+                  { id:'root_spikes',   shape:'ring', reach:20, r0:6, r:22, wind:2.2, cd:18, dmg:3.6, p:3 } ],
+  xr_b_leviathan:[ { id:'whale_song',   shape:'ring', reach:22, r0:8, r:26, wind:1.8, cd:9, dmg:2.6 },
+                  { id:'aurora_breath', shape:'line', reach:38, w:3.4, wind:1.6, cd:8, dmg:3.2, through:1 },
+                  { id:'spore_rain',    shape:'spot', reach:30, r:3.2, multi:8, scatter:14, wind:2.2, cd:11, dmg:2.2 },
+                  { id:'tail_crash',    shape:'cone', reach:20, ang:1.0, wind:1.2, cd:8, dmg:3.0, push:8, p:2 },
+                  { id:'starfall',      shape:'slices', reach:24, r:28, n:12, wind:2.4, cd:20, dmg:3.8, p:3 } ],
+  xr_b_warden:  [ { id:'containment',   shape:'spot', reach:26, r:5, wind:1.5, cd:9, dmg:2.6, st:'freeze', sd:70 },
+                  { id:'scan_beam',     shape:'line', reach:40, w:2.4, wind:1.5, cd:7, dmg:3.2, through:1 },
+                  { id:'drone_swarm',   shape:'spot', reach:28, r:2.8, multi:6, scatter:10, wind:1.6, cd:10, dmg:2.2 },
+                  { id:'tranq_barrage', shape:'fan',  reach:30, w:.8, n:9, spread:.16, wind:1.1, cd:8, dmg:2.0, st:'slow', sd:180, p:2 },
+                  { id:'protocol_purge', shape:'slices', reach:26, r:30, n:6, wind:2.6, cd:20, dmg:4.2, p:3 } ],
+};
+// what the game and the server both need to know about a cast: who may be picked, and where the caster ends up
+const XrRules = {
+  phase(type, hpFrac){ return hpFrac <= .33 ? 3 : hpFrac <= .66 ? 2 : 1; },
+  fits(a, d){ return a.shape === 'self' ? d <= a.r*.8 : a.shape === 'ring' ? d <= a.r*.9 : d <= (a.reach || 0) - .3; },
+  // picks the skill index for a creature at distance d from its target; cd = { id: readyAt } in seconds, t = now
+  pick(type, d, hpFrac, cd, t){ const list = XrSkills[type]; if(!list) return -1; const ph = XrStats[type].boss ? XrRules.phase(type, hpFrac) : 1; let best = -1;
+    for(let i = 0; i < list.length; i++){ const a = list[i]; if((a.p || 1) > ph || (cd[a.id] || 0) > t || !XrRules.fits(a, d)) continue; best = i; }   // the last ready one: the rarer, bigger skills sit later in each list
+    return best; },
+  // first sight: the opener is free, the rest start part-way through their cooldowns so they do not all land at once
+  prime(type, cd, t){ const list = XrSkills[type] || []; list.forEach((a, i) => { if(i) cd[a.id] = t + a.cd*(.3 + .15*i); }); cd._init = 1; },
+};
+// a922 THE EDEN PROTOCOL on the server: the preserve's plan and its twenty-five creatures come from r_layout.js and
+//   r_data.js above. The server keeps their health and walks them; it also picks every cast and tells the whole zone
+//   (sv_xr), so a party sees the same warning in the same place, and it walks the ten bosses round their territories,
+//   sends one home (healed) if it is dragged out, and holds a caster still through its wind-up.
+const XrServer = (function(){
+  for(const t in XrStats){ const s = XrStats[t]; ENEMY_STATS[t] = { hp:s.hp, atk:s.atk, spd:s.spd, aggroRange:s.aggroRange, reward:s.reward, expR:s.expR, dmgReduction:s.dmgReduction }; }
+  const Z = 'xua_preserve', L = XrLayout, T = L.TILE;
+  ZONE_SPAWNS[Z] = L.spawns.map(s => ({ type:s.type, tx:s.tx, tz:s.tz }));
+  ZONE_SCALE[Z] = 1.0;
+  function clip(x, z, tx, tz){ const n = Math.ceil(Math.hypot(tx - x, tz - z)/.6); for(let i = 1; i <= n; i++){ const px = x + (tx - x)*i/n, pz = z + (tz - z)*i/n; if(!L.walkW(px, pz)) return [x + (tx - x)*(i - 1)/n, z + (tz - z)*(i - 1)/n]; } return [tx, tz]; }
+  function roam(e, changed){ const h = L.home[e.type]; if(!h) return; if(e._xrW == null) e._xrW = 0; const p = h.path[e._xrW], dx = p.x*T - e.x, dz = p.z*T - e.z, d = Math.hypot(dx, dz);
+    if(d < 2){ e._xrRest = (e._xrRest || 0) + 1; if(e._xrRest > 30){ e._xrRest = 0; e._xrW = (e._xrW + 1) % h.path.length; } return; }
+    const sp = XrStats[e.type].spd*60*.45*.1, nx = e.x + dx/d*sp, nz = e.z + dz/d*sp; if(L.walkW(nx, nz)){ e.x = nx; e.z = nz; changed.push(e); } else e._xrW = (e._xrW + 1) % h.path.length; }
+  // called for every live creature of the preserve, once the server knows who is nearest; true = nothing else this tick
+  function pre(game, zoneName, e, np, nd, changed){
+    const st = XrStats[e.type]; if(!st) return false;
+    if(!e.aggroed){ e._xrCast = null; if(st.boss){ roam(e, changed); if(e.hp < e.maxHp){ e.hp = Math.min(e.maxHp, e.hp + Math.ceil(e.maxHp*.004)); changed.push(e); } } return false; }
+    const far = Math.hypot(e.x - e.spawnX, e.z - e.spawnZ);
+    if(st.boss ? (far > 66 || nd > 60) : (nd > 48 && !e._tgt)){   // dragged out of its ground, or everyone ran: it goes home
+      e.aggroed = false; e._tgt = null; e._xrCast = null; e._xcd = null; e.x = e.spawnX; e.z = e.spawnZ;
+      if(st.boss){ e.hp = e.maxHp; broadcastToZone(game.id, zoneName, { type:'sv_xr', zone:zoneName, op:'home', eid:e.id }); }
+      changed.push(e); return true; }
+    const now = Date.now()/1000, c = e._xrCast;
+    if(c){ if(--c.ticks <= 0){ e._xrCast = null; if(c.mx != null){ e.x = c.mx; e.z = c.mz; changed.push(e); } e._xnext = now + (st.boss ? 1.4 : .9); } return true; }
+    if((e._xnext || 0) > now || !np) return false;
+    const cd = e._xcd || (e._xcd = {}); if(!cd._init) XrRules.prime(e.type, cd, now);
+    const k = XrRules.pick(e.type, nd, e.hp/(e.maxHp || 1), cd, now); if(k < 0) return false;
+    const a = XrSkills[e.type][k], yaw = Math.atan2(np.x - e.x, np.z - e.z); cd[a.id] = now + a.cd; let mx = null, mz = null;
+    if(a.dash){ const q = clip(e.x, e.z, e.x + Math.sin(yaw)*a.reach, e.z + Math.cos(yaw)*a.reach), len = Math.hypot(q[0] - e.x, q[1] - e.z), back = Math.min(len, 1.5); mx = q[0] - Math.sin(yaw)*back; mz = q[1] - Math.cos(yaw)*back; }
+    if(a.leap && L.walkW(np.x, np.z)){ mx = np.x; mz = np.z; }
+    e._xrCast = { ticks:Math.ceil(a.wind*10), mx, mz };
+    broadcastToZone(game.id, zoneName, { type:'sv_xr', zone:zoneName, eid:e.id, k, x:+e.x.toFixed(2), z:+e.z.toFixed(2), tx:+np.x.toFixed(2), tz:+np.z.toFixed(2), s:(Math.random()*4294967295) >>> 0 });
+    return true;
+  }
+  const respawn = type => { const s = XrStats[type]; return s ? (s.boss ? 18000 : 6000) : 0; };   // ticks at 10 Hz: a boss is gone for 30 minutes, a creature for 10
+  return { Z, pre, respawn };
+})();
+// a922 EDEN PROTOCOL:END
 function tickZoneBoss(game, zoneName, zone) {
   if(zoneName==='helix_lab') return ComparatorServer.tick(game,zone);
   const cfg = ZBOSS_SERVER[zoneName];
@@ -12840,6 +13144,7 @@ function _spreadWalkFn(zoneName, zone){
     case 'fungal': return _fgWalkable; case 'the_reach': return _reWalkable; case 'forge': return _foWalkable;
     case 'dragonlair': return _dlWalkable; case 'veiled_sanctuary': return _vsWalkable; case 'caves_of_despair': return _cdWalkable;
     case 'xulcan': return _xuWalkable; case 'wyvernwastes': return _wwWalkable; case 'neon_hollow': return _nhWalkable;
+    case 'xua_preserve': return XrLayout.walkW;   // a922
     case 'xua_command': return XcLayout.walkW;   // a921
     case 'xua': return XuaLayout.walkW;   // a917
     case 'xeron': return _xrWalkable; case 'xumen_fortress': return _xfWalkable; case 'xumen': return _xcWalkable;
@@ -13614,7 +13919,8 @@ function _mpMarkMult(e){
 }
 function _mpccWalkOk(zoneName, zone){
   const w = _spreadWalkFn(zoneName, zone);
-  return (x, z) => { if (!(x > 0.5 && z > 0.5 && x < 359.5 && z < 359.5)) return false; try { return !w || w(x, z); } catch (_) { return true; } };
+  const _lim = zoneName === 'xua_preserve' ? 719.5 : 359.5;   // a922 — the preserve's far edge
+  return (x, z) => { if (!(x > 0.5 && z > 0.5 && x < _lim && z < _lim)) return false; try { return !w || w(x, z); } catch (_) { return true; } };
 }
 // move e by (dx, dz) in steps of at most 0.5u, sliding along a wall, stopping where it cannot go
 function _mpccStep(ok, e, dx, dz){
@@ -13771,7 +14077,7 @@ function tickGame(game) {
       // Always tick respawns
       if (!e.active) {
         e.respawnTimer++;
-        if (e.respawnTimer >= RESPAWN_TICKS) {
+        if (e.respawnTimer >= (XrServer.respawn(e.type) || RESPAWN_TICKS)) {   // a922 — the preserve's creatures stay dead longer
           e.active = true; e.hp = e.maxHp;
           e.x = e.spawnX; e.z = e.spawnZ;
           e.respawnTimer = 0; e.aggroed = false; e._tgt = null;   // a597
@@ -13886,6 +14192,7 @@ function tickGame(game) {
         e.x = e.spawnX; e.z = e.spawnZ; e._rv0x = e.x; e._rv0z = e.z; changed.push(e);
         return;
       }
+      if (zoneName === 'xua_preserve' && XrServer.pre(game, zoneName, e, nearestPlayer, nearestDist, changed)) return;   // a922 — the preserve: casts for the whole zone, roaming bosses, the leash
       if (!e.aggroed) return;
       e._spT = nearestPlayer; e._spN = game._spN || 0;   // a692 — crowd spread: who this mob is after, this tick
 
@@ -13918,6 +14225,7 @@ function tickGame(game) {
         else if (zoneName === 'xulcan') { if (_xuWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xuWalkable(nx, e.z)) e.x = nx; else if (_xuWalkable(e.x, nz)) e.z = nz; }   // a664 — the golden towers, the outpost walls
         else if (zoneName === 'wyvernwastes') { if (_wwWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_wwWalkable(nx, e.z)) e.x = nx; else if (_wwWalkable(e.x, nz)) e.z = nz; }   // a663 — the ranges, crevasses, nest rims and crags
         else if (zoneName === 'neon_hollow') { if (_nhWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_nhWalkable(nx, e.z)) e.x = nx; else if (_nhWalkable(e.x, nz)) e.z = nz; }   // a661 — the city's buildings, wall and monorail pylons
+        else if (zoneName === 'xua_preserve') { if (XrLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XrLayout.walkW(nx, e.z)) e.x = nx; else if (XrLayout.walkW(e.x, nz)) e.z = nz; }   // a922 — the preserve's ridges
         else if (zoneName === 'xua_command') { if (XcLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XcLayout.walkW(nx, e.z)) e.x = nx; else if (XcLayout.walkW(e.x, nz)) e.z = nz; }   // a921 — the fortress walls
         else if (zoneName === 'xua') { if (XuaLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XuaLayout.walkW(nx, e.z)) e.x = nx; else if (XuaLayout.walkW(e.x, nz)) e.z = nz; }   // a917 — Xua's towers and maze
         else if (zoneName === 'xeron') { if (_xrWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xrWalkable(nx, e.z)) e.x = nx; else if (_xrWalkable(e.x, nz)) e.z = nz; }   // a660 — the towers and the edge of the disc
