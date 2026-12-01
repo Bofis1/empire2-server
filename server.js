@@ -13111,6 +13111,85 @@ const XiServer = (function(){
   return { Z, pre, respawn };
 })();
 // a923 CRIMSON SPRAWL:END
+// a930 XUA LABORATORY:BEGIN
+// a930 XUA LABORATORY LAYOUT (Bofis): the Xu gene lab behind The Watchful Eye, level 160. Shared by the game and the server.
+//   240 x 240 tiles, all indoors. South: the arrival airlock (the portal back to Xua). The middle: a maze of white lab
+//   corridors (14 x 10 cells of 16 tiles: 11-tile halls, 5-tile walls), with four lab rooms opened inside it. North,
+//   at the far end of the maze, the harvest chamber: the tanks of every race and The Amalgamation.
+const XlLayout = (() => {
+  const N = 240, TILE = 1.5, G = new Uint8Array(N*N).fill(1);   // start solid; carve the open space
+  const at = (x, z) => z*N + x;
+  const carve = (x0, z0, x1, z1) => { for(let z = Math.max(4, z0); z < Math.min(N - 4, z1); z++) for(let x = Math.max(4, x0); x < Math.min(N - 4, x1); x++) G[at(x, z)] = 0; };
+  function rng(seed){ let s = seed >>> 0; return () => { s = (s*1664525 + 1013904223) >>> 0; return s/4294967296; }; }
+  const R = rng(16016);
+  // ── the maze ──
+  const CW = 14, CH = 10, CS = 16, OX = 8, OZ = 72, IN = 3, HALL = 11;   // cell interior = [o + IN, o + IN + HALL)
+  const cx0 = i => OX + i*CS + IN, cz0 = j => OZ + j*CS + IN;
+  const cellC = (i, j) => ({ x:cx0(i) + HALL/2, z:cz0(j) + HALL/2 });
+  const links = [];   // passages between cells {a:[i,j], b:[i,j]}
+  const seen = new Uint8Array(CW*CH), ci = (i, j) => j*CW + i;
+  const START = [7, CH - 1];   // the cell by the airlock
+  (function dig(){ const st = [START]; seen[ci(START[0], START[1])] = 1;
+    while(st.length){ const [i, j] = st[st.length - 1], nb = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([a, b]) => [i + a, j + b]).filter(([a, b]) => a >= 0 && b >= 0 && a < CW && b < CH && !seen[ci(a, b)]);
+      if(!nb.length){ st.pop(); continue; } const n = nb[Math.floor(R()*nb.length)]; seen[ci(n[0], n[1])] = 1; links.push({ a:[i, j], b:n }); st.push(n); } })();
+  const linked = (a, b) => links.some(l => (l.a[0] === a[0] && l.a[1] === a[1] && l.b[0] === b[0] && l.b[1] === b[1]) || (l.b[0] === a[0] && l.b[1] === a[1] && l.a[0] === b[0] && l.a[1] === b[1]));
+  // a few extra openings so there is more than one way round (still a maze)
+  for(let k = 0; k < 16; k++){ const i = Math.floor(R()*(CW - 1)), j = Math.floor(R()*(CH - 1)), b = R() < .5 ? [i + 1, j] : [i, j + 1];
+    if(!linked([i, j], b)) links.push({ a:[i, j], b, extra:1 }); }
+  for(let i = 0; i < CW; i++) for(let j = 0; j < CH; j++) carve(cx0(i), cz0(j), cx0(i) + HALL, cz0(j) + HALL);
+  links.forEach(l => { const x0 = Math.min(cx0(l.a[0]), cx0(l.b[0])), z0 = Math.min(cz0(l.a[1]), cz0(l.b[1])), x1 = Math.max(cx0(l.a[0]), cx0(l.b[0])) + HALL, z1 = Math.max(cz0(l.a[1]), cz0(l.b[1])) + HALL; carve(x0, z0, x1, z1); });
+  // four lab rooms: 2 x 2 blocks of cells opened into one hall (the walls between them gone)
+  const ROOMS = [[2, 2], [10, 1], [3, 6], [9, 6]].map(([i, j], k) => { const r = { x0:cx0(i), z0:cz0(j), x1:cx0(i + 1) + HALL, z1:cz0(j + 1) + HALL, kind:['gene', 'surgery', 'cryo', 'robotics'][k] };
+    carve(r.x0, r.z0, r.x1, r.z1); r.cx = (r.x0 + r.x1)/2; r.cz = (r.z0 + r.z1)/2; return r; });
+  // the arrival airlock (south) and the portal back to Xua
+  const BAY = { x0:cx0(START[0]) - 4, z0:cz0(START[1]) + HALL - 1, x1:cx0(START[0]) + HALL + 4, z1:236 }; carve(BAY.x0, BAY.z0, BAY.x1, BAY.z1);
+  const SPAWN = { x:Math.round(cellC(START[0], START[1]).x), z:228 }, GATE = { x:SPAWN.x, z:233 };
+  // the far end: the top-row cell furthest along the maze from the airlock opens north into the harvest chamber
+  const dist = new Int16Array(CW*CH).fill(-1); (function(){ const q = [START]; dist[ci(START[0], START[1])] = 0;
+    while(q.length){ const [i, j] = q.shift(); links.forEach(l => { if(l.extra) return; let o = null; if(l.a[0] === i && l.a[1] === j) o = l.b; else if(l.b[0] === i && l.b[1] === j) o = l.a; if(o && dist[ci(o[0], o[1])] < 0){ dist[ci(o[0], o[1])] = dist[ci(i, j)] + 1; q.push(o); } }); } })();
+  let EXIT = 3; for(let i = 3; i < CW - 3; i++) if(dist[ci(i, 0)] > dist[ci(EXIT, 0)]) EXIT = i;   // under the chamber (x 40-200)
+  const CHAMBER = { x0:40, z0:8, x1:200, z1:62, cx:120, cz:34 }; carve(CHAMBER.x0, CHAMBER.z0, CHAMBER.x1, CHAMBER.z1);
+  const DOOR = { x0:cx0(EXIT), z0:CHAMBER.z1 - 2, x1:cx0(EXIT) + HALL, z1:cz0(0) + 1 }; carve(DOOR.x0, DOOR.z0, DOOR.x1, DOOR.z1);
+  const ARENA = { x:CHAMBER.cx, z:CHAMBER.cz, r:22 };
+  // the tanks of every race: five along the north wall, two down each side (solid: the machines behind them)
+  const TANKS = [];
+  [[60, 13], [90, 12], [120, 12], [150, 12], [180, 13], [46, 28], [46, 46], [194, 28], [194, 46]].forEach(([x, z], k) => TANKS.push({ x, z, r:3.4, race:k }));
+  TANKS.forEach(t => { for(let x = Math.floor(t.x - t.r); x <= Math.ceil(t.x + t.r); x++) for(let z = Math.floor(t.z - t.r); z <= Math.ceil(t.z + t.r); z++) if(Math.hypot(x - t.x, z - t.z) <= t.r) G[at(x, z)] = 1; });
+  function walk(tx, tz){ tx = Math.floor(tx); tz = Math.floor(tz); return tx >= 0 && tz >= 0 && tx < N && tz < N && !G[at(tx, tz)]; }
+  function walkW(x, z){ return walk(x/TILE, z/TILE); }
+  // which part of the lab a point (tiles) is in: 'chamber', 'bay', a room kind, or 'maze'
+  function area(tx, tz){ if(tz < CHAMBER.z1) return 'chamber'; if(tz >= BAY.z0 && tx >= BAY.x0 && tx < BAY.x1) return 'bay'; const r = ROOMS.find(r => tx >= r.x0 && tx < r.x1 && tz >= r.z0 && tz < r.z1); return r ? r.kind : 'maze'; }
+  // creatures: lab Xu walk the halls, robots guard the rooms and the chamber door
+  const SP = [], TYPES = ['xl_geneticist', 'xl_surgeon', 'xl_hazmat', 'xl_splicer', 'xl_director', 'xl_orderly', 'xl_drone', 'xl_harvester'];
+  const XU = TYPES.slice(0, 5), BOT = TYPES.slice(5);
+  const put = (type, x, z) => { x = Math.round(x); z = Math.round(z); for(let k = 0; k < 40 && !walk(x, z); k++){ x += Math.round((R() - .5)*6); z += Math.round((R() - .5)*6); }
+    if(walk(x, z) && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 18 && z > CHAMBER.z1 + 2) SP.push({ tx:x, tz:z, type }); };
+  for(let j = 0; j < CH; j++) for(let i = 0; i < CW; i++){ if(ROOMS.some(r => cx0(i) >= r.x0 && cx0(i) < r.x1 && cz0(j) >= r.z0 && cz0(j) < r.z1)) continue;
+    if((i + j) % 2) continue; const c = cellC(i, j); put(R() < .78 ? XU[Math.floor(R()*5)] : BOT[Math.floor(R()*3)], c.x + (R() - .5)*6, c.z + (R() - .5)*6); }
+  ROOMS.forEach((r, k) => { put(BOT[k % 3], r.cx, r.cz); for(let m = 0; m < 3; m++) put(XU[(k + m) % 5], r.x0 + 4 + R()*(r.x1 - r.x0 - 8), r.z0 + 4 + R()*(r.z1 - r.z0 - 8)); });
+  put('xl_harvester', (DOOR.x0 + DOOR.x1)/2 - 3, cz0(0) + 5); put('xl_harvester', (DOOR.x0 + DOOR.x1)/2 + 3, cz0(0) + 5);   // the chamber door's guard
+  return { N, TILE, G, walk, walkW, area, rooms:ROOMS, links, cells:{ CW, CH, CS, OX, OZ, IN, HALL, cx0, cz0, START, EXIT }, BAY, CHAMBER, DOOR, ARENA, TANKS, SPAWN, GATE, spawns:SP, TYPES, XU, BOT };
+})();
+const XlStats = {   // a930 — level 160: hp, atk, spd, aggroRange, reward, expR, dmgReduction, py
+  xl_geneticist: { hp:8000000,  atk:1650, spd:.05,  aggroRange:15, reward:24000, expR:22000, dmgReduction:.20, py:0 },
+  xl_surgeon:    { hp:9000000,  atk:1800, spd:.07,  aggroRange:14, reward:25000, expR:23000, dmgReduction:.25, py:0 },
+  xl_hazmat:     { hp:11000000, atk:1700, spd:.04,  aggroRange:14, reward:27000, expR:25000, dmgReduction:.40, py:0 },
+  xl_splicer:    { hp:9500000,  atk:1850, spd:.085, aggroRange:16, reward:26000, expR:24000, dmgReduction:.20, py:0 },
+  xl_director:   { hp:10000000, atk:1750, spd:.045, aggroRange:17, reward:28000, expR:26000, dmgReduction:.30, py:0 },
+  xl_orderly:    { hp:12000000, atk:1750, spd:.055, aggroRange:15, reward:28000, expR:26000, dmgReduction:.40, py:0 },
+  xl_drone:      { hp:7500000,  atk:1700, spd:.08,  aggroRange:18, reward:24000, expR:22000, dmgReduction:.15, py:3.0 },
+  xl_harvester:  { hp:15000000, atk:1950, spd:.035, aggroRange:16, reward:36000, expR:34000, dmgReduction:.45, py:0 },
+};
+// a930 XUA LABORATORY on the server: the maze plan and the level 160 creatures come from lab_layout.js above.
+(function(){
+  for(const t in XlStats){ const s = XlStats[t]; ENEMY_STATS[t] = { hp:s.hp, atk:s.atk, spd:s.spd, aggroRange:s.aggroRange, reward:s.reward, expR:s.expR, dmgReduction:s.dmgReduction }; }
+  ZONE_SPAWNS.xua_lab = XlLayout.spawns.map(s => ({ type:s.type, tx:s.tx, tz:s.tz }));
+  ZONE_SCALE.xua_lab = 1.0;
+  ZONE_BOSS_HP.xua_lab = { hp:75000000, name:'THE AMALGAMATION' };
+  ZONE_DMG_BASE.xua_lab = { lvl:100, mob:460, boss:2000 };   // a930 — above Xua Command's
+  ZBOSS_SERVER.xua_lab = { x:XlLayout.ARENA.x*XlLayout.TILE, z:XlLayout.ARENA.z*XlLayout.TILE, spd:[0, 0, 0, 0, 0, 0], dmg:[0, 1, 1.12, 1.25, 1.4, 1.6], phases:[0.8, 0.6, 0.4, 0.2], acd:[0, 20, 18, 16, 14, 12], tele:0, move:'hold' };
+})();
+// a930 XUA LABORATORY:END
 function tickZoneBoss(game, zoneName, zone) {
   if(zoneName==='helix_lab') return ComparatorServer.tick(game,zone);
   const cfg = ZBOSS_SERVER[zoneName];
@@ -13441,6 +13520,7 @@ function _spreadWalkFn(zoneName, zone){
     case 'xulcan': return _xuWalkable; case 'wyvernwastes': return _wwWalkable; case 'neon_hollow': return _nhWalkable;
     case 'xua_sprawl': return XiLayout.walkW;   // a923
     case 'xua_preserve': return XrLayout.walkW;   // a922
+    case 'xua_lab': return XlLayout.walkW;   // a930
     case 'xua_command': return XcLayout.walkW;   // a921
     case 'xua': return XuaLayout.walkW;   // a917
     case 'xeron': return _xrWalkable; case 'xumen_fortress': return _xfWalkable; case 'xumen': return _xcWalkable;
@@ -14524,6 +14604,7 @@ function tickGame(game) {
         else if (zoneName === 'neon_hollow') { if (_nhWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_nhWalkable(nx, e.z)) e.x = nx; else if (_nhWalkable(e.x, nz)) e.z = nz; }   // a661 — the city's buildings, wall and monorail pylons
         else if (zoneName === 'xua_sprawl') { if (XiLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XiLayout.walkW(nx, e.z)) e.x = nx; else if (XiLayout.walkW(e.x, nz)) e.z = nz; }   // a923 the Sprawl's megastructures
         else if (zoneName === 'xua_preserve') { if (XrLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XrLayout.walkW(nx, e.z)) e.x = nx; else if (XrLayout.walkW(e.x, nz)) e.z = nz; }   // a922 — the preserve's ridges
+        else if (zoneName === 'xua_lab') { if (XlLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XlLayout.walkW(nx, e.z)) e.x = nx; else if (XlLayout.walkW(e.x, nz)) e.z = nz; }   // a930 — the lab maze
         else if (zoneName === 'xua_command') { if (XcLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XcLayout.walkW(nx, e.z)) e.x = nx; else if (XcLayout.walkW(e.x, nz)) e.z = nz; }   // a921 — the fortress walls
         else if (zoneName === 'xua') { if (XuaLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XuaLayout.walkW(nx, e.z)) e.x = nx; else if (XuaLayout.walkW(e.x, nz)) e.z = nz; }   // a917 — Xua's towers and maze
         else if (zoneName === 'xeron') { if (_xrWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xrWalkable(nx, e.z)) e.x = nx; else if (_xrWalkable(e.x, nz)) e.z = nz; }   // a660 — the towers and the edge of the disc
