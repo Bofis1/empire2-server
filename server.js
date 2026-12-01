@@ -13190,6 +13190,127 @@ const XlStats = {   // a930 — level 160: hp, atk, spd, aggroRange, reward, exp
   ZBOSS_SERVER.xua_lab = { x:XlLayout.ARENA.x*XlLayout.TILE, z:XlLayout.ARENA.z*XlLayout.TILE, spd:[0, 0, 0, 0, 0, 0], dmg:[0, 1, 1.12, 1.25, 1.4, 1.6], phases:[0.8, 0.6, 0.4, 0.2], acd:[0, 20, 18, 16, 14, 12], tele:0, move:'hold' };
 })();
 // a930 XUA LABORATORY:END
+// a931 XU THRONE:BEGIN
+// a931 XU THRONE LAYOUT (Bofis): the palace of the Xu emperor, level 180. Shared by the game and the server.
+//   240 x 240 tiles. South: the Gate Courtyard (the portal back to Xua). Up the middle: the Hall of Ancestors to the
+//   Rotunda. Off the Rotunda: the War Wing (west) and the Arcane Wing (east); off the Hall: the Blood Wing (east, a
+//   dungeon) and the Imperial Gardens (west). Each wing ends in its general's chamber. North of the Rotunda, the sealed
+//   Throne Doors (open only while all three generals are down) and the Throne Room of Emperor Xul'Thar.
+const XtLayout = (() => {
+  const N = 240, TILE = 1.5, G = new Uint8Array(N*N).fill(1);
+  const at = (x, z) => z*N + x;
+  const carve = (x0, z0, x1, z1) => { for(let z = Math.max(4, z0); z < Math.min(N - 4, z1); z++) for(let x = Math.max(4, x0); x < Math.min(N - 4, x1); x++) G[at(x, z)] = 0; };
+  const disc = (cx, cz, r) => { for(let z = Math.floor(cz - r); z <= Math.ceil(cz + r); z++) for(let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) if(Math.hypot(x - cx, z - cz) <= r && x >= 4 && z >= 4 && x < N - 4 && z < N - 4) G[at(x, z)] = 0; };
+  const fill = (cx, cz, r) => { for(let z = Math.floor(cz - r); z <= Math.ceil(cz + r); z++) for(let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) if(Math.hypot(x - cx, z - cz) <= r) G[at(x, z)] = 1; };
+  function rng(seed){ let s = seed >>> 0; return () => { s = (s*1664525 + 1013904223) >>> 0; return s/4294967296; }; }
+  const R = rng(18018);
+  const corridors = [];
+  function join(a, b, W){ W = W || 3;   // L-shaped corridor, 2W+1 wide
+    const c1 = { x0:Math.min(a.x, b.x) - W, z0:a.z - W, x1:Math.max(a.x, b.x) + W + 1, z1:a.z + W + 1 }, c2 = { x0:b.x - W, z0:Math.min(a.z, b.z) - W, x1:b.x + W + 1, z1:Math.max(a.z, b.z) + W + 1 };
+    [c1, c2].forEach(c => { corridors.push(c); carve(c.x0, c.z0, c.x1, c.z1); }); }
+  const centre = r => ({ x:Math.floor((r.x0 + r.x1)/2), z:Math.floor((r.z0 + r.z1)/2) });
+  // a wing: rooms cut by a BSP inside its box, all joined
+  function wing(name, x0, z0, x1, z1){ const rooms = [];
+    (function split(x0, z0, x1, z1, d){ const w = x1 - x0, h = z1 - z0;
+      if(d > 3 || (w < 34 && h < 34)){ const m = 3 + Math.floor(R()*2), r = { x0:x0 + m, z0:z0 + m, x1:x1 - m, z1:z1 - m, wing:name }; rooms.push(r); carve(r.x0, r.z0, r.x1, r.z1); return centre(r); }
+      const vert = w > h ? true : h > w ? false : R() < .5, k = .4 + R()*.2; let a, b;
+      if(vert){ const sx = Math.floor(x0 + w*k); a = split(x0, z0, sx, z1, d + 1); b = split(sx, z0, x1, z1, d + 1); }
+      else { const sz = Math.floor(z0 + h*k); a = split(x0, z0, x1, sz, d + 1); b = split(x0, sz, x1, z1, d + 1); }
+      join(a, b); return R() < .5 ? a : b; })(x0, z0, x1, z1, 0);
+    return rooms; }
+  // ── the spine ──
+  const COURT = { x0:70, z0:198, x1:170, z1:236, cx:120, cz:217 }; carve(COURT.x0, COURT.z0, COURT.x1, COURT.z1);
+  const HALL = { x0:106, z0:110, x1:134, z1:200 }; carve(HALL.x0, HALL.z0, HALL.x1, HALL.z1);
+  const ROTUNDA = { x:120, z:88, r:21 }; disc(ROTUNDA.x, ROTUNDA.z, ROTUNDA.r);
+  const SPAWN = { x:120, z:228 }, GATE = { x:120, z:233 };
+  // statues of the ancestors along the hall (solid plinths), and round the rotunda
+  const STATUES = [];
+  for(let z = 122; z <= 188; z += 13) [107.5, 132.5].forEach(x => STATUES.push({ x, z, r:1.6, kind:'ancestor' }));
+  for(let k = 0; k < 8; k++){ const a = k/8*Math.PI*2 + Math.PI/8; STATUES.push({ x:ROTUNDA.x + Math.cos(a)*(ROTUNDA.r - 3), z:ROTUNDA.z + Math.sin(a)*(ROTUNDA.r - 3), r:1.4, kind:'rotunda' }); }
+  // ── the wings ──
+  const WAR = wing('war', 8, 58, 84, 140), ARC = wing('arcane', 156, 58, 232, 140), BLOOD = wing('blood', 150, 150, 232, 232), GARDEN = { x0:10, z0:150, x1:96, z1:232, cx:53, cz:191 };
+  carve(GARDEN.x0, GARDEN.z0, GARDEN.x1, GARDEN.z1);
+  // the generals' chambers: round halls at the far end of each wing
+  const GEN = {
+    xt_g_marshal:  { x:26,  z:72,  r:12, wing:'war',    rooms:WAR },
+    xt_g_sorcerer: { x:214, z:72,  r:12, wing:'arcane', rooms:ARC },
+    xt_g_headsman: { x:214, z:214, r:12, wing:'blood',  rooms:BLOOD },
+  };
+  Object.values(GEN).forEach(g => { disc(g.x, g.z, g.r); let best = null, bd = 1e9; g.rooms.forEach(r => { const c = centre(r), d = Math.hypot(c.x - g.x, c.z - g.z); if(d < bd){ bd = d; best = c; } }); if(best) join({ x:g.x, z:g.z }, best); });
+  // wings to the spine
+  const near = (rooms, x, z) => { let best = null, bd = 1e9; rooms.forEach(r => { const c = centre(r), d = Math.hypot(c.x - x, c.z - z); if(d < bd){ bd = d; best = c; } }); return best; };
+  join({ x:ROTUNDA.x - ROTUNDA.r + 2, z:ROTUNDA.z }, near(WAR, 84, 90), 4);
+  join({ x:ROTUNDA.x + ROTUNDA.r - 2, z:ROTUNDA.z }, near(ARC, 156, 90), 4);
+  join({ x:HALL.x1 - 2, z:166 }, near(BLOOD, 150, 166), 3);
+  join({ x:HALL.x0 + 2, z:176 }, { x:GARDEN.x1 - 4, z:176 }, 4);
+  join({ x:COURT.x0 + 4, z:214 }, { x:GARDEN.x1 - 6, z:214 }, 4);
+  // the gardens: fountains and hedges (solid) in a formal pattern
+  const FOUNTAINS = [{ x:53, z:191, r:5 }, { x:31, z:170, r:3 }, { x:75, z:170, r:3 }, { x:31, z:212, r:3 }, { x:75, z:212, r:3 }];
+  FOUNTAINS.forEach(f => fill(f.x, f.z, f.r));
+  const HEDGES = [];
+  [[20, 158, 86, 160], [20, 222, 86, 224], [18, 160, 20, 222], [86, 160, 88, 186], [86, 196, 88, 222]].forEach(([x0, z0, x1, z1]) => { HEDGES.push({ x0, z0, x1, z1 }); for(let z = z0; z < z1; z++) for(let x = x0; x < x1; x++) G[at(x, z)] = 1; });
+  // ── the throne ──
+  const THRONE = { x0:40, z0:8, x1:200, z1:56, cx:120, cz:30 }; carve(THRONE.x0, THRONE.z0, THRONE.x1, THRONE.z1);
+  const DOORS = { x0:112, z0:54, x1:128, z1:70 }; carve(DOORS.x0, DOORS.z0, DOORS.x1, DOORS.z1);
+  const SEAL = { x0:112, z0:60, x1:128, z1:63 };   // the tiles the sealed doors close (the game closes them while a general lives)
+  const ARENA = { x:120, z:30, r:22 }, DAIS = { x:120, z:16, r:7 };
+  const PILLARS = []; [[60, 18], [60, 42], [180, 18], [180, 42], [86, 12], [154, 12], [86, 48], [154, 48]].forEach(([x, z]) => { PILLARS.push({ x, z, r:2 }); fill(x, z, 2); });
+  STATUES.forEach(s => fill(s.x, s.z, s.r));
+  function walk(tx, tz){ tx = Math.floor(tx); tz = Math.floor(tz); return tx >= 0 && tz >= 0 && tx < N && tz < N && !G[at(tx, tz)]; }
+  function walkW(x, z){ return walk(x/TILE, z/TILE); }
+  // anything open but not reachable from the courtyard gets a corridor to the hall
+  (function connect(){ for(let pass = 0; pass < 6; pass++){
+    const seen = new Uint8Array(N*N), q = [[SPAWN.x, SPAWN.z]]; seen[at(SPAWN.x, SPAWN.z)] = 1;
+    while(q.length){ const [x, z] = q.pop(); [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dz]) => { const a = x + dx, b = z + dz; if(walk(a, b) && !seen[at(a, b)]){ seen[at(a, b)] = 1; q.push([a, b]); } }); }
+    let fixed = 0;
+    WAR.concat(ARC, BLOOD).forEach(r => { const c = centre(r); if(walk(c.x, c.z) && !seen[at(c.x, c.z)]){ join(c, near(r.wing === 'war' ? WAR : r.wing === 'arcane' ? ARC : BLOOD, c.x, c.z + 20) || { x:120, z:c.z }); join(c, { x:r.wing === 'war' ? 100 : r.wing === 'arcane' ? 140 : 134, z:r.wing === 'blood' ? 166 : 88 }); fixed++; } });
+    Object.values(GEN).forEach(g => { if(!seen[at(g.x, g.z)]){ join({ x:g.x, z:g.z }, { x:g.x < 120 ? 100 : 140, z:g.z < 150 ? 88 : 166 }); fixed++; } });
+    if(!fixed) break; } })();
+  function area(tx, tz){ if(tz < DOORS.z0) return 'throne'; if(tz < DOORS.z1 && tx >= DOORS.x0 && tx < DOORS.x1) return 'doors';
+    if(tz >= COURT.z0 && tx >= COURT.x0 && tx < COURT.x1) return 'court'; if(tx >= HALL.x0 && tx < HALL.x1 && tz >= HALL.z0) return 'hall';
+    if(Math.hypot(tx - ROTUNDA.x, tz - ROTUNDA.z) <= ROTUNDA.r) return 'rotunda';
+    for(const t in GEN){ const g = GEN[t]; if(Math.hypot(tx - g.x, tz - g.z) <= g.r) return 'gen_' + g.wing; }
+    if(tx >= GARDEN.x0 && tx < GARDEN.x1 && tz >= GARDEN.z0 && tz < GARDEN.z1) return 'garden';
+    if(tz >= 150 && tx >= 140) return 'blood'; if(tx < 106) return 'war'; if(tx >= 134) return 'arcane'; return 'hall'; }
+  // creatures
+  const SP = [], TYPES = ['xt_praetorian', 'xt_sorcerer', 'xt_executioner', 'xt_herald', 'xt_courtier', 'xt_sentinel', 'xt_warhound', 'xt_drone'];
+  const GENERALS = Object.keys(GEN);
+  const put = (type, x, z) => { x = Math.round(x); z = Math.round(z); for(let k = 0; k < 40 && !walk(x, z); k++){ x += Math.round((R() - .5)*6); z += Math.round((R() - .5)*6); }
+    if(walk(x, z) && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 16 && z >= DOORS.z1) SP.push({ tx:x, tz:z, type }); };
+  const MIX = { war:['xt_praetorian', 'xt_warhound', 'xt_executioner', 'xt_herald'], arcane:['xt_sorcerer', 'xt_drone', 'xt_courtier', 'xt_sentinel'], blood:['xt_executioner', 'xt_courtier', 'xt_warhound', 'xt_praetorian'] };
+  WAR.concat(ARC, BLOOD).forEach((r, i) => { const w = r.x1 - r.x0, h = r.z1 - r.z0, n = w*h > 420 ? 3 : 2, mix = MIX[r.wing];
+    for(let k = 0; k < n; k++) put(mix[(i + k) % 4], r.x0 + 2 + R()*(w - 4), r.z0 + 2 + R()*(h - 4)); });
+  for(let z = 128; z <= 190; z += 16) put(z % 32 ? 'xt_praetorian' : 'xt_sentinel', 120 + (R() - .5)*12, z);   // the hall's guard
+  [[100, 168], [140, 168], [76, 186], [30, 190], [53, 160], [53, 222], [80, 202]].forEach(([x, z], i) => put(['xt_herald', 'xt_courtier', 'xt_warhound', 'xt_drone', 'xt_sorcerer', 'xt_praetorian', 'xt_sentinel'][i], x, z));
+  for(let k = 0; k < 6; k++){ const a = k/6*Math.PI*2; put(k % 2 ? 'xt_sentinel' : 'xt_praetorian', ROTUNDA.x + Math.cos(a)*12, ROTUNDA.z + Math.sin(a)*12); }
+  [[100, 206], [140, 206], [86, 224], [154, 224]].forEach(([x, z], i) => put(i < 2 ? 'xt_drone' : 'xt_warhound', x, z));
+  GENERALS.forEach(t => SP.push({ tx:GEN[t].x, tz:GEN[t].z, type:t }));
+  return { N, TILE, G, walk, walkW, area, COURT, HALL, ROTUNDA, GARDEN, FOUNTAINS, HEDGES, STATUES, PILLARS, wings:{ war:WAR, arcane:ARC, blood:BLOOD }, GEN, GENERALS, THRONE, DOORS, SEAL, ARENA, DAIS, SPAWN, GATE, corridors, spawns:SP, TYPES };
+})();
+const XtStats = {   // a931 — level 180: hp, atk, spd, aggroRange, reward, expR, dmgReduction, py
+  xt_praetorian:  { hp:12000000, atk:2000, spd:.05,  aggroRange:15, reward:30000, expR:28000, dmgReduction:.45, py:0 },
+  xt_sorcerer:    { hp:9500000,  atk:2100, spd:.045, aggroRange:18, reward:30000, expR:28000, dmgReduction:.20, py:0 },
+  xt_executioner: { hp:13000000, atk:2250, spd:.055, aggroRange:14, reward:32000, expR:30000, dmgReduction:.35, py:0 },
+  xt_herald:      { hp:11000000, atk:1950, spd:.05,  aggroRange:17, reward:31000, expR:29000, dmgReduction:.30, py:0 },
+  xt_courtier:    { hp:9000000,  atk:2200, spd:.09,  aggroRange:16, reward:30000, expR:28000, dmgReduction:.15, py:0 },
+  xt_sentinel:    { hp:16000000, atk:2150, spd:.03,  aggroRange:15, reward:38000, expR:36000, dmgReduction:.50, py:0 },
+  xt_warhound:    { hp:10500000, atk:2100, spd:.10,  aggroRange:17, reward:30000, expR:28000, dmgReduction:.25, py:0 },
+  xt_drone:       { hp:8500000,  atk:2000, spd:.085, aggroRange:19, reward:28000, expR:26000, dmgReduction:.15, py:2.6 },
+  // the three generals: mini-bosses in their own chambers (ordinary enemies to the server)
+  xt_g_marshal:   { hp:35000000, atk:2600, spd:.04,  aggroRange:13, reward:120000, expR:90000, dmgReduction:.45, py:0, general:1 },
+  xt_g_sorcerer:  { hp:30000000, atk:2700, spd:.045, aggroRange:13, reward:120000, expR:90000, dmgReduction:.30, py:0, general:1 },
+  xt_g_headsman:  { hp:38000000, atk:2650, spd:.04,  aggroRange:13, reward:120000, expR:90000, dmgReduction:.40, py:0, general:1 },
+};
+// a931 XU THRONE on the server: the palace plan and the level 180 creatures (and the three generals) come from th_layout.js above.
+(function(){
+  for(const t in XtStats){ const s = XtStats[t]; ENEMY_STATS[t] = { hp:s.hp, atk:s.atk, spd:s.spd, aggroRange:s.aggroRange, reward:s.reward, expR:s.expR, dmgReduction:s.dmgReduction }; }
+  ZONE_SPAWNS.xu_throne = XtLayout.spawns.map(s => ({ type:s.type, tx:s.tx, tz:s.tz }));
+  ZONE_SCALE.xu_throne = 1.0;
+  ZONE_BOSS_HP.xu_throne = { hp:100000000, name:"EMPEROR XUL'THAR" };
+  ZONE_DMG_BASE.xu_throne = { lvl:100, mob:500, boss:2200 };   // a931 — above Xua Laboratory's
+  ZBOSS_SERVER.xu_throne = { x:XtLayout.ARENA.x*XtLayout.TILE, z:XtLayout.ARENA.z*XtLayout.TILE, spd:[0, 0, 0, 0, 0], dmg:[0, 1, 1.15, 1.35, 1.6], phases:[0.75, 0.5, 0.25], acd:[0, 20, 17, 14, 12], tele:0, move:'hold' };
+})();
+// a931 XU THRONE:END
 function tickZoneBoss(game, zoneName, zone) {
   if(zoneName==='helix_lab') return ComparatorServer.tick(game,zone);
   const cfg = ZBOSS_SERVER[zoneName];
@@ -13521,6 +13642,7 @@ function _spreadWalkFn(zoneName, zone){
     case 'xua_sprawl': return XiLayout.walkW;   // a923
     case 'xua_preserve': return XrLayout.walkW;   // a922
     case 'xua_lab': return XlLayout.walkW;   // a930
+    case 'xu_throne': return XtLayout.walkW;   // a931
     case 'xua_command': return XcLayout.walkW;   // a921
     case 'xua': return XuaLayout.walkW;   // a917
     case 'xeron': return _xrWalkable; case 'xumen_fortress': return _xfWalkable; case 'xumen': return _xcWalkable;
@@ -14605,6 +14727,7 @@ function tickGame(game) {
         else if (zoneName === 'xua_sprawl') { if (XiLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XiLayout.walkW(nx, e.z)) e.x = nx; else if (XiLayout.walkW(e.x, nz)) e.z = nz; }   // a923 the Sprawl's megastructures
         else if (zoneName === 'xua_preserve') { if (XrLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XrLayout.walkW(nx, e.z)) e.x = nx; else if (XrLayout.walkW(e.x, nz)) e.z = nz; }   // a922 — the preserve's ridges
         else if (zoneName === 'xua_lab') { if (XlLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XlLayout.walkW(nx, e.z)) e.x = nx; else if (XlLayout.walkW(e.x, nz)) e.z = nz; }   // a930 — the lab maze
+        else if (zoneName === 'xu_throne') { if (XtLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XtLayout.walkW(nx, e.z)) e.x = nx; else if (XtLayout.walkW(e.x, nz)) e.z = nz; }   // a931 — the palace walls
         else if (zoneName === 'xua_command') { if (XcLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XcLayout.walkW(nx, e.z)) e.x = nx; else if (XcLayout.walkW(e.x, nz)) e.z = nz; }   // a921 — the fortress walls
         else if (zoneName === 'xua') { if (XuaLayout.walkW(nx, nz)) { e.x = nx; e.z = nz; } else if (XuaLayout.walkW(nx, e.z)) e.x = nx; else if (XuaLayout.walkW(e.x, nz)) e.z = nz; }   // a917 — Xua's towers and maze
         else if (zoneName === 'xeron') { if (_xrWalkable(nx, nz)) { e.x = nx; e.z = nz; } else if (_xrWalkable(nx, e.z)) e.x = nx; else if (_xrWalkable(e.x, nz)) e.z = nz; }   // a660 — the towers and the edge of the disc
